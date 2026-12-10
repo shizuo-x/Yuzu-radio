@@ -136,6 +136,26 @@ ok(config.BOT_OWNER_ID == 278205208797118464, 'owner id is hard-coded to the own
 ok(hasattr(config, 'VOTE_UP_REACTION') and hasattr(config, 'VOTE_DOWN_REACTION'),
    'vote reactions are configured')
 
+# ---------------------------------------------------------------- padoru ffmpeg argv
+from cogs.playback import build_local_audio_source  # noqa: E402
+
+cap = {}
+
+
+class FakeFFmpeg:
+    def __init__(self, source, **kwargs):
+        cap['source'] = source
+        cap['kw'] = kwargs
+
+
+src = build_local_audio_source('/x/padoru.mp3', ffmpeg_factory=FakeFFmpeg)
+ok(isinstance(src, FakeFFmpeg), 'build_local_audio_source uses the injectable factory')
+ok(cap['source'] == '/x/padoru.mp3', 'the local file is the ffmpeg input')
+ok('-stream_loop' in (cap['kw'].get('before_options') or ''),
+   '-stream_loop goes in before_options (an INPUT option, before -i)')
+ok('-stream_loop' not in (cap['kw'].get('options') or ''),
+   '-stream_loop is NOT passed after -i (that made /padoru exit instantly with no audio)')
+
 # ---------------------------------------------------------------- command registration
 from cogs.playback import Playback  # noqa: E402
 from cogs.controls import Controls  # noqa: E402

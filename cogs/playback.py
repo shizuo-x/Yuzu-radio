@@ -40,6 +40,18 @@ DEFAULT_VOLUME = 1.0            # 100%
 # Local audio files (e.g. /padoru) play from the container filesystem, not HTTP.
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets')
 
+
+def build_local_audio_source(path: str, ffmpeg_factory=None):
+    """FFmpeg source that loops a local file forever.
+
+    discord.py assembles argv as [before_options..., '-i', source, options...].
+    `-stream_loop` is an INPUT option, so it MUST sit in before_options; putting it
+    in options (after -i) makes ffmpeg reject it and exit immediately, which
+    surfaces as "/padoru: didn't start in time" with ~0 bytes of audio.
+    """
+    factory = ffmpeg_factory or discord.FFmpegPCMAudio
+    return factory(path, before_options='-stream_loop -1', options='-vn -loglevel warning')
+
 class Playback(commands.Cog):
     """Handles voice connection, radio playback, related commands and tasks."""
 
@@ -269,8 +281,8 @@ class Playback(commands.Cog):
                     self.bot.save_state()
                     await self._notify_playback_failure(guild_id, f"⚠️ Local audio `{os.path.basename(local_file)}` is missing from the image.")
                     return False
-                # -stream_loop -1 makes the file repeat forever (used by /padoru)
-                audio_source = discord.FFmpegPCMAudio(local_file, options='-vn -loglevel warning -stream_loop -1')
+                # -stream_loop -1 (in before_options) makes the file repeat forever
+                audio_source = build_local_audio_source(local_file)
                 logger.info(f"[{guild_id}] Looping local audio: {os.path.basename(local_file)}")
             else:
                 ffmpeg_options = {'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -analyzeduration 5000000 -probesize 5000000', 'options': '-vn -loglevel warning'}

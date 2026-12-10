@@ -6,6 +6,7 @@ import asyncio
 import concurrent.futures
 import functools
 import logging
+import os
 import re
 import datetime
 import time
@@ -15,6 +16,9 @@ import aiohttp
 # Import configuration and the main bot class type hint
 import config
 from core.bot import RadioBot # Used for type hinting self.bot
+from core.station_health import StationHealth, probe_url
+from core.prefs import record_play
+from core import votes as station_votes
 
 logger = logging.getLogger('discord_bot.cogs.playback')
 
@@ -26,19 +30,32 @@ WATCHDOG_INTERVAL = 10          # Seconds between silent-stream checks (I8)
 WATCHDOG_SILENT_THRESHOLD = 15  # Seconds with no audio before watchdog recovery (I8)
 VOICE_CONNECT_TIMEOUT = 30.0    # Voice channel connect timeout (I10)
 
+# --- Health scanning + failover ---
+HEALTH_SCAN_INTERVAL = 240      # Seconds between background health scan passes
+HEALTH_SCAN_BATCH = 25          # Stations probed per pass (full sweep ~1h at 640 stations)
+HEALTH_PROBE_CONCURRENCY = 6    # Parallel probes per pass
+FAILOVER_ATTEMPTS = 3           # Catalog alternatives tried after a station fails to start
+DEFAULT_VOLUME = 1.0            # 100%
+
+# Local audio files (e.g. /padoru) play from the container filesystem, not HTTP.
+ASSETS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets')
+
 class Playback(commands.Cog):
     """Handles voice connection, radio playback, related commands and tasks."""
 
     def __init__(self, bot: RadioBot):
         self.bot = bot
+        self.health = StationHealth()
         self.metadata_loop.start()
         self.watchdog_loop.start()
-        logger.info("Playback Cog initialized.")
+        self.health_loop.start()
+        logger.info(f"Playback Cog initialized (health cache: {self.health.stats()}).")
 
     def cog_unload(self):
         self.metadata_loop.cancel()
         self.watchdog_loop.cancel()
-        logger.info("Playback Cog unloaded, metadata and watchdog loops cancelled.")
+        self.health_loop.cancel()
+        logger.info("Playback Cog unloaded, metadata, watchdog and health loops cancelled.")
 
     # --- Helper Methods ---
     async def cleanup_now_playing_message(self, guild_id: int):
@@ -84,9 +101,37 @@ class Playback(commands.Cog):
         metadata = state.get('current_metadata')
 
         embed.add_field(name="Stream", value=f"`{stream_name}`", inline=False)
+
+        station = self.bot.station_manager.get_station(stream_name) or {}
+        meta_bits = []
+        if station.get('country'):
+            meta_bits.append(f"🌍 {station['country']}")
+        if station.get('tags'):
+            meta_bits.append("🏷️ " + ", ".join(list(station['tags'])[:4]))
+        if state.get('local_file'):
+            meta_bits.append("🔁 local file, looping")
+        if meta_bits:
+            embed.add_field(name="Station", value=" · ".join(meta_bits), inline=False)
+
         if metadata: embed.add_field(name="Current Track", value=f"```{metadata}```", inline=False)
         embed.add_field(name="Requested By", value=requester_mention, inline=False)
-        embed.add_field(name="Playback Position", value="🔵 **LIVE**", inline=False)
+
+        uptime = "just started"
+        since = state.get('playing_since')
+        if since:
+            total = max(0, int(time.time() - since))
+            mins, secs = divmod(total, 60)
+            hrs, mins = divmod(mins, 60)
+            uptime = f"{hrs}h {mins}m" if hrs else f"{mins}m {secs}s"
+        volume_pct = int(round(float(state.get('volume', DEFAULT_VOLUME)) * 100))
+        vote_text = ""
+        if not state.get('local_file'):
+            v = station_votes.score(stream_name)
+            if v:
+                vote_text = f" · 👍 {v:+d}"
+        embed.add_field(name="Position",
+                        value=f"🔵 **LIVE** · ⏱️ {uptime} · 🔊 {volume_pct}%{vote_text}",
+                        inline=False)
         try: embed.set_footer(text=f"{self.bot.user.name} Radio", icon_url=self.bot.user.display_avatar.url)
         except Exception: logger.debug("Embed footer icon failed, using text-only footer."); embed.set_footer(text=f"{self.bot.user.name} Radio")
 
@@ -111,6 +156,10 @@ class Playback(commands.Cog):
                 logger.info(f"[{guild_id}] Sent new embed {new_message.id}")
                 try: await new_message.add_reaction(config.STOP_REACTION)
                 except Exception as react_error: logger.warning(f"[{guild_id}] Failed adding reaction: {react_error}")
+                if not state.get('local_file'):
+                    for emoji in (config.VOTE_UP_REACTION, config.VOTE_DOWN_REACTION):
+                        try: await new_message.add_reaction(emoji)
+                        except Exception: pass  # votes are optional decoration
             except discord.Forbidden: logger.warning(f"[{guild_id}] No permission send embed/add reaction in {channel.id}."); state['now_playing_message_id'] = None
             except Exception as e: logger.error(f"[{guild_id}] Error sending new embed: {e}", exc_info=True); state['now_playing_message_id'] = None
 
@@ -132,6 +181,9 @@ class Playback(commands.Cog):
 
     async def _probe_stream(self, guild_id: int, stream_url: str) -> Optional[str]:
         """Pre-flight stream health check before joining voice (I6). Returns None if healthy, else a user-facing error."""
+        state = self.bot.guild_states.get(guild_id) or {}
+        if state.get('local_file'):
+            return None  # Local assets: existence is verified at play time, no HTTP probe
         if not self.bot.http_session or self.bot.http_session.closed:
             logger.warning(f"[{guild_id}] Stream probe skipped: HTTP session unavailable.")
             return None # Cannot probe; let normal playback error handling decide
@@ -161,6 +213,18 @@ class Playback(commands.Cog):
             return None
         logger.info(f"[{guild_id}] Stream probe unhealthy: HTTP {status}, type='{content_type}', no bytes received.")
         return "That station looks offline right now (no audio received), try another."
+
+    def _cancel_sleep_task(self, guild_id: int):
+        """Clears a pending /sleep timer; a new play, stop or leave supersedes it."""
+        state = self.bot.guild_states.get(guild_id)
+        if not state:
+            return
+        task = state.get('sleep_task')
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            logger.info(f"[{guild_id}] Cancelled pending sleep timer.")
+        state['sleep_task'] = None
+        state['sleep_until'] = None
 
     def _cancel_reconnect_task(self, guild_id: int):
         """Cancels any live reconnect task for a guild. Safe when called from that task itself (I7)."""
@@ -196,15 +260,31 @@ class Playback(commands.Cog):
 
         try:
             if voice_client.is_playing() or voice_client.is_paused(): voice_client.stop(); await asyncio.sleep(0.5)
-            ffmpeg_options = {'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -analyzeduration 5000000 -probesize 5000000', 'options': '-vn -loglevel warning'}
-            audio_source = discord.FFmpegPCMAudio(stream_url, **ffmpeg_options)
+            local_file = state.get('local_file')
+            volume = float(state.get('volume', DEFAULT_VOLUME))
+            if local_file:
+                if not os.path.exists(local_file):
+                    logger.error(f"[{guild_id}] Local audio missing: {local_file}")
+                    state['should_play'] = False
+                    self.bot.save_state()
+                    await self._notify_playback_failure(guild_id, f"⚠️ Local audio `{os.path.basename(local_file)}` is missing from the image.")
+                    return False
+                # -stream_loop -1 makes the file repeat forever (used by /padoru)
+                audio_source = discord.FFmpegPCMAudio(local_file, options='-vn -loglevel warning -stream_loop -1')
+                logger.info(f"[{guild_id}] Looping local audio: {os.path.basename(local_file)}")
+            else:
+                ffmpeg_options = {'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -analyzeduration 5000000 -probesize 5000000', 'options': '-vn -loglevel warning'}
+                audio_source = discord.FFmpegPCMAudio(stream_url, **ffmpeg_options)
+            # Wrap in a volume transformer so /volume works on live streams and files alike
+            source = discord.PCMVolumeTransformer(audio_source, volume=volume)
             play_epoch = state.get('play_epoch', 0)
             after_callback = functools.partial(self.after_playback_handler, guild_id, play_epoch) # Epoch makes superseded callbacks stale (I1)
-            voice_client.play(audio_source, after=after_callback)
+            voice_client.play(source, after=after_callback)
 
             logger.info(f"[{guild_id}] FFmpeg playback started for {stream_name}")
             state['retries'] = 0 # Retries reset ONLY on a successful start (I7)
             state['is_resuming'] = False # Clear resuming flag
+            state['playing_since'] = time.time() # Drives the uptime field in the embed
             self.bot.save_state() # Save state after successful start
 
             await self.send_or_edit_now_playing_embed(guild_id, force_new=True)
@@ -291,14 +371,14 @@ class Playback(commands.Cog):
             await self._notify_playback_failure(guild_id, "⚠️ Couldn't resume playback — saved state was incomplete. Playback stopped.") # I5
             return
 
-        result = await self.ensure_voice_and_play(guild_id, vc_id, txt_id, url, name, req_id, is_manual_play=False)
+        result = await self.ensure_voice_and_play(guild_id, vc_id, txt_id, url, name, req_id, is_manual_play=False, local_file=state.get('local_file'))
         if not result.startswith("▶️") and state.get('should_play'):
             # Give-up paths that already posted a notice clear should_play; post only for otherwise-silent failures (I5)
             logger.warning(f"[{guild_id}] Reconnect attempt failed: {result}")
             await self._notify_playback_failure(guild_id, f"⚠️ Couldn't resume `{name}` automatically. Playback stopped — try playing it again.")
 
 
-    async def ensure_voice_and_play(self, guild_id: int, voice_channel_id: Optional[int], text_channel_id: Optional[int], stream_url: str, stream_name: str, requester_id: Optional[int], is_manual_play: bool = False):
+    async def ensure_voice_and_play(self, guild_id: int, voice_channel_id: Optional[int], text_channel_id: Optional[int], stream_url: str, stream_name: str, requester_id: Optional[int], is_manual_play: bool = False, local_file: Optional[str] = None):
         """Connects/moves to VC and initiates playback. Main entry point for playing."""
         guild = self.bot.get_guild(guild_id)
         if not guild: logger.error(f"[{guild_id}] EnsureVP: Guild not found."); return "Error: Guild not found."
@@ -311,12 +391,15 @@ class Playback(commands.Cog):
         # --- Update state ---
         if guild_id not in self.bot.guild_states: self.bot.guild_states[guild_id] = {}
         self._cancel_reconnect_task(guild_id) # A fresh play supersedes any pending reconnect (I7)
+        self._cancel_sleep_task(guild_id) # ...and any pending sleep timer
         self.bot.guild_states[guild_id].update({
             'url': stream_url, 'stream_name': stream_name, 'requester_id': requester_id,
             'text_channel_id': text_channel_id, 'voice_channel_id': voice_channel_id,
             'should_play': True, 'retries': self.bot.guild_states[guild_id].get('retries', 0),
             'now_playing_message_id': self.bot.guild_states[guild_id].get('now_playing_message_id'),
             'current_metadata': None, 'is_resuming': not is_manual_play,
+            'local_file': local_file,
+            'volume': self.bot.guild_states[guild_id].get('volume', DEFAULT_VOLUME),
             'play_epoch': self.bot.guild_states[guild_id].get('play_epoch', 0) + 1, # Supersedes the live source's callbacks (I1/I3)
             'starting_at': time.monotonic(), # Watchdog grace while connecting/verifying (I8)
         })
@@ -426,6 +509,16 @@ class Playback(commands.Cog):
                 self._cancel_reconnect_task(guild_id)
                 self.bot.save_state(); await self.cleanup_now_playing_message(guild_id)
 
+        # --- 👍/👎 station votes from the Now Playing embed ---
+        if state and reaction.message.id == state.get('now_playing_message_id'):
+            emoji = str(reaction.emoji)
+            if emoji in (config.VOTE_UP_REACTION, config.VOTE_DOWN_REACTION):
+                station = state.get('stream_name')
+                if station and not state.get('local_file'):
+                    direction = 'up' if emoji == config.VOTE_UP_REACTION else 'down'
+                    totals = station_votes.record_vote(station, direction)
+                    logger.info(f"[{guild_id}] {direction} vote for '{station}' → {totals}")
+
     # --- Tasks ---
     @tasks.loop(seconds=config.METADATA_FETCH_INTERVAL)
     async def metadata_loop(self):
@@ -438,7 +531,8 @@ class Playback(commands.Cog):
             state = self.bot.guild_states.get(guild_id)
             guild = self.bot.get_guild(guild_id)
             vc = guild.voice_client if guild else None # Resolve the live client each iteration (I9)
-            if state and state.get('should_play') and state.get('url') and vc and vc.is_playing():
+            if state and state.get('should_play') and state.get('url') and vc and vc.is_playing() \
+                    and not state.get('local_file'):
                 stream_url = state['url']
                 logger.debug(f"[{guild_id}] Fetching metadata for: {stream_url}")
                 metadata = None
@@ -515,6 +609,48 @@ class Playback(commands.Cog):
     async def before_watchdog_loop(self):
         await self.bot.wait_until_ready() # Wait for bot connection
 
+    # --- Station health scanning (Tier 1: dead-link knowledge before play) ---
+    @tasks.loop(seconds=HEALTH_SCAN_INTERVAL)
+    async def health_loop(self):
+        """Probes a rotating slice of the catalog so dead links are known in advance.
+
+        A full sweep of ~640 stations takes ~26 passes (~1.7h) at HEALTH_SCAN_BATCH,
+        which keeps the bot polite to stream hosts while converging quickly.
+        """
+        if not self.bot.http_session or self.bot.http_session.closed:
+            return
+        entries = self.bot.station_manager.get_all_ordered()
+        if not entries:
+            return
+
+        batch = self.health.stalest([n for n, _ in entries], HEALTH_SCAN_BATCH)
+        sem = asyncio.Semaphore(HEALTH_PROBE_CONCURRENCY)
+        changes = 0
+
+        async def probe_one(name: str):
+            nonlocal changes
+            data = self.bot.station_manager.get_station(name) or {}
+            url = data.get('url')
+            if not url or not url.startswith(('http://', 'https://')):
+                return
+            async with sem:
+                alive = await probe_url(self.bot.http_session, url)
+            before = self.health.is_dead(name)
+            self.health.record(name, alive)
+            if before != self.health.is_dead(name):
+                changes += 1
+
+        await asyncio.gather(*(probe_one(n) for n in batch), return_exceptions=True)
+        self.health.save()
+        if changes:
+            logger.info(f"Health scan: {len(batch)} probed, {changes} status change(s). "
+                        f"Cache: {self.health.stats()}")
+
+    @health_loop.before_loop
+    async def before_health_loop(self):
+        await self.bot.wait_until_ready()
+        await asyncio.sleep(30)  # let the station list load and the gateway settle
+
 
     # --- Commands ---
 
@@ -540,6 +676,26 @@ class Playback(commands.Cog):
         )
         await ctx.send(result)
 
+    @play.autocomplete('stream')
+    async def play_autocomplete(self, interaction: discord.Interaction, current: str):
+        """Station suggestions for /play. Value is station_id so spaces survive."""
+        try:
+            if current and current.strip():
+                matches = self.bot.station_manager.search_stations(current, limit=25)
+            else:
+                matches = self.bot.station_manager.get_all_ordered()[:25]
+        except Exception:
+            logger.exception("play autocomplete failed")
+            return []
+
+        choices = []
+        for name, data in matches:
+            country = (data.get('country') or '').strip()
+            label = f"{name} — {country}" if country else name
+            value = data.get('station_id') or name
+            choices.append(discord.app_commands.Choice(name=str(label)[:100], value=str(value)[:100]))
+        return choices
+
     # --- MODIFIED _play_command_logic ---
     async def _play_command_logic(self, guild_id, user, text_channel_id, voice_channel, stream_input):
         """Shared logic called by hybrid command handler."""
@@ -551,8 +707,10 @@ class Playback(commands.Cog):
         stream_name = stream_lookup_key # Display name defaults to input
 
         # --- MODIFY DICTIONARY LOOKUP ---
-        # Use StationManager's fuzzy finder
-        matched_name, station_data = self.bot.station_manager.fuzzy_find_station(stream_lookup_key)
+        # Autocomplete sends station_id; fall back to name/index fuzzy matching.
+        matched_name, station_data = self.bot.station_manager.get_by_id(stream_lookup_key)
+        if not station_data:
+            matched_name, station_data = self.bot.station_manager.fuzzy_find_station(stream_lookup_key)
 
         if station_data:
             stream_url = station_data.get("url")
@@ -566,14 +724,53 @@ class Playback(commands.Cog):
             return f"Input `{stream_input}` is not a valid URL or found in the station list (try using ID). See `{config.COMMAND_PREFIX}list`."
         # --- END MODIFY DICTIONARY LOOKUP ---
 
-        # Pre-flight health probe BEFORE joining voice (I6)
-        probe_error = await self._probe_stream(guild_id, stream_url)
-        if probe_error:
-            logger.info(f"[{guild_id}] Pre-flight probe rejected '{stream_name}': {probe_error}")
-            return probe_error
+        # --- Play chain: the requested station first, then catalog fallbacks (Tier 1) ---
+        chain = [(stream_name, stream_url, station_data)]
+        if station_data:
+            for alt_name, alt in self.bot.station_manager.failover_candidates(
+                    exclude=matched_name, country=station_data.get('country'),
+                    tags=station_data.get('tags'), limit=FAILOVER_ATTEMPTS,
+                    is_dead=self.health.is_dead):
+                chain.append((alt_name, alt.get('url'), alt))
 
-        result = await self.ensure_voice_and_play(guild_id, voice_channel.id, text_channel_id, stream_url, stream_name, user.id, is_manual_play=True)
-        return result
+        last_error = None
+        for attempt, (name, url, data) in enumerate(chain):
+            if not url:
+                continue
+            # Known-dead stations are still tried when the user named them explicitly,
+            # but are never offered as a fallback.
+            if attempt > 0 and self.health.is_dead(name):
+                continue
+            if attempt > 0:
+                await self._notify_playback_failure(
+                    guild_id, f"⚠️ `{stream_name}` isn't responding — switching to `{name}`.")
+
+            # Pre-flight health probe BEFORE joining voice (I6)
+            probe_error = await self._probe_stream(guild_id, url)
+            if probe_error:
+                logger.info(f"[{guild_id}] Pre-flight probe rejected '{name}': {probe_error}")
+                self.health.mark_fail(name)
+                self.health.save()
+                last_error = probe_error
+                continue
+
+            self.health.mark_ok(name)
+            self.health.save()
+            result = await self.ensure_voice_and_play(
+                guild_id, voice_channel.id, text_channel_id, url, name, user.id,
+                is_manual_play=True)
+            if result.startswith("▶️"):
+                if attempt:
+                    logger.info(f"[{guild_id}] Failover succeeded with '{name}'.")
+                record_play(user.id, name)
+                return result
+
+            # Passed the probe but failed to start: blacklist it for next time.
+            self.health.mark_fail(name)
+            self.health.save()
+            last_error = result
+
+        return last_error or "Error: no playable station found."
     # --- END MODIFIED _play_command_logic ---
 
     # (stop, leave, now, list commands remain unchanged from previous version)
@@ -596,6 +793,7 @@ class Playback(commands.Cog):
             state['should_play'] = False
             state['play_epoch'] = state.get('play_epoch', 0) + 1 # Stales the live source's after-callback (I1)
             self._cancel_reconnect_task(guild_id)
+            self._cancel_sleep_task(guild_id)
             logger.info(f"[{guild_id}] Stop command: should_play=False.")
             self.bot.save_state()
             await self.cleanup_now_playing_message(guild_id) # Explicit cleanup, not via the after-callback (I2)
@@ -627,6 +825,7 @@ class Playback(commands.Cog):
             state['should_play'] = False
             state['play_epoch'] = state.get('play_epoch', 0) + 1 # Stales the live source's after-callback (I1)
             self._cancel_reconnect_task(guild_id)
+            self._cancel_sleep_task(guild_id)
             logger.info(f"[{guild_id}] Leave command: should_play=False."); self.bot.save_state()
             await self.cleanup_now_playing_message(guild_id) # Explicit cleanup
 

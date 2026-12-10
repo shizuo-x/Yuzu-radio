@@ -11,6 +11,7 @@ import datetime
 
 import config
 from core.bot import RadioBot
+from core import prefs as user_prefs
 from cogs.ai_backends.deepseek import DeepSeekBackend
 from cogs.ai_backends.local import LocalBackend
 
@@ -118,6 +119,9 @@ Time: {current_time_str}
 User Voice: {user_vc_status}
 Bot Voice: {bot_vc_status}
 CRITICAL: Always trust this state over past conversation history.
+
+=== THIS USER'S TASTE (use it for "my usual", "something I like") ===
+{user_prefs.summary_for(user_id) or 'no listening history yet'}
 
 === TOOL USE PROTOCOL (READ CAREFULLY) ===
 You control a real Discord bot through tools. Typing an action WITHOUT calling a tool does NOTHING.

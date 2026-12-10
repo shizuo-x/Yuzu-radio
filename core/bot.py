@@ -193,7 +193,8 @@ class RadioBot(commands.Bot):
         """Saves the relevant parts of guild_states to state.json."""
         persistent_state = {}
         for guild_id, state in self.guild_states.items():
-            if state.get('should_play') and state.get('voice_channel_id') and state.get('url'):
+            if state.get('should_play') and state.get('voice_channel_id') and state.get('url') \
+                    and not state.get('local_file'):
                 persistent_state[str(guild_id)] = {
                     'voice_channel_id': state['voice_channel_id'],
                     'text_channel_id': state.get('text_channel_id'),

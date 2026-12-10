@@ -300,6 +300,42 @@ class StationManager:
         scored.sort(key=lambda s: (-s[0], s[1].casefold()))
         return [(name, data) for _, name, data in scored[:limit]]
 
+    def failover_candidates(self, exclude: Optional[str] = None, country: Optional[str] = None,
+                            tags: Optional[List[str]] = None, limit: int = 5,
+                            is_dead=None) -> List[tuple[str, Dict]]:
+        """Alternatives to try when `exclude` fails to play.
+
+        Ranking (higher first): same country, shared tag, is_featured, then name.
+        `is_dead` is an optional predicate (e.g. StationHealth.is_dead) so known
+        dead stations are never offered as a fallback.
+        """
+        exclude_key = (exclude or '').casefold()
+        want_country = (country or '').casefold()
+        want_tags = {t.casefold() for t in (tags or []) if t}
+        if not want_country and not want_tags:
+            return []  # no basis for a sensible fallback — better to fail loudly than pick at random
+        scored = []
+        for name, data in self.stations.items():
+            if name.casefold() == exclude_key:
+                continue
+            if is_dead and is_dead(name):
+                continue
+            score = 0
+            station_country = (data.get('country') or '').casefold()
+            if want_country and station_country and (
+                    want_country in station_country or station_country in want_country):
+                score += 4
+            if want_tags:
+                overlap = want_tags & {t.casefold() for t in data.get('tags', [])}
+                score += 2 * len(overlap)
+            if data.get('is_featured'):
+                score += 1
+            if score <= 0:
+                continue
+            scored.append((score, name, data))
+        scored.sort(key=lambda s: (-s[0], s[1].casefold()))
+        return [(name, data) for _, name, data in scored[:limit]]
+
     def fuzzy_find_station(self, query: str) -> tuple[Optional[str], Optional[Dict]]:
         """
         Finds a station by index (1-based), exact name, or partial name.

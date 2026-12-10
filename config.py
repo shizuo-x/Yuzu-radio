@@ -20,6 +20,8 @@ COMMAND_PREFIX = ",,"
 RECONNECT_DELAY = 5
 MAX_RECONNECT_ATTEMPTS = 3
 STOP_REACTION = '⏹️'
+VOTE_UP_REACTION = '👍'
+VOTE_DOWN_REACTION = '👎'
 METADATA_FETCH_INTERVAL = 30
 # --- Updated file paths to use the data directory ---
 STATE_FILE = os.path.join(DATA_DIR, 'state.json')
@@ -44,6 +46,12 @@ DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
 # Local/LM Studio settings
 LOCAL_AI_BASE_URL = os.getenv('LOCAL_AI_BASE_URL', 'http://localhost:1234/v1')
 LOCAL_AI_MODEL = os.getenv('LOCAL_AI_MODEL', 'local-model')
+
+# --- Bot owner ---
+# Hard-coded by the owner's explicit preference: owner mode is a literal, not an
+# env lookup. bot.is_owner() is kept as a secondary OR so a future deploy can
+# never lock him out.
+BOT_OWNER_ID = 278205208797118464
 
 # --- Radio Station Configuration ---
 POCKETBASE_URL = os.getenv('POCKETBASE_URL')

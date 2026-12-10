@@ -83,6 +83,22 @@ class HelpView(discord.ui.View):
             logger.warning(f"Failed to mark help paginator as timed out: {e}")
 
 
+class StationSearchModal(discord.ui.Modal, title="Search stations"):
+    """Free-text filter for the /list browser (Tier 2)."""
+
+    query = discord.ui.TextInput(label="Search", placeholder="e.g. jazz, Philippines, news",
+                                 required=False, max_length=80)
+
+    def __init__(self, view: 'StationBrowserView'):
+        super().__init__()
+        self.view = view
+
+    async def on_submit(self, interaction: discord.Interaction):
+        self.view.search_query = str(self.query.value or '')
+        self.view.page = 0
+        await interaction.response.edit_message(embed=self.view._render(), view=self.view)
+
+
 class StationBrowserView(discord.ui.View):
     """discord.ui replacement for the old reaction-paginated /list.
 
@@ -100,6 +116,7 @@ class StationBrowserView(discord.ui.View):
         self.scope_key = _SCOPE_ALL
         self.scope_labels = {_SCOPE_ALL: 'All stations'}
         self.page = 0
+        self.search_query = ''
         self.message = None
 
         self.scope_select = discord.ui.Select(
@@ -159,6 +176,26 @@ class StationBrowserView(discord.ui.View):
         return options
 
     def _scoped_entries(self) -> list:
+        """Scope filter, then the free-text search box (Tier 2)."""
+        return self._apply_search(self._scope_entries())
+
+    def _apply_search(self, entries: list) -> list:
+        query = (self.search_query or '').strip().casefold()
+        if not query:
+            return entries
+        tokens = query.split()
+        out = []
+        for name, data in entries:
+            haystack = ' '.join([
+                name.casefold(),
+                (data.get('country') or '').casefold(),
+                ' '.join(str(t).casefold() for t in data.get('tags', [])),
+            ])
+            if all(tok in haystack for tok in tokens):
+                out.append((name, data))
+        return out
+
+    def _scope_entries(self) -> list:
         key = self.scope_key
         if key == _SCOPE_ALL:
             return self.all_entries
@@ -210,7 +247,8 @@ class StationBrowserView(discord.ui.View):
                        + ("\n".join(lines) if lines else "*No stations in this scope.*"))
 
         embed = discord.Embed(
-            title=f"📻 Radio Stations — {self.scope_labels.get(self.scope_key, 'All stations')}",
+            title=f"📻 Radio Stations — {self.scope_labels.get(self.scope_key, 'All stations')}"
+                  + (f" · 🔎 {self.search_query}" if self.search_query else ""),
             description=description, color=discord.Color.orange())
         try:
             embed.set_thumbnail(url=self.cog.bot.user.display_avatar.url)
@@ -262,6 +300,10 @@ class StationBrowserView(discord.ui.View):
                 "That station is no longer available.", ephemeral=True)
             return
         await self.cog.play_selected_station(interaction, station_name)
+
+    @discord.ui.button(label="Search", style=discord.ButtonStyle.secondary, emoji="🔎", row=2)
+    async def search_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(StationSearchModal(self))
 
     @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, emoji="◀", row=2)
     async def prev_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -377,12 +419,18 @@ class Utility(commands.Cog):
             embed.description = (f"Hi! I'm {bot_name}, your 24/7 radio companion.\n\n"
                                  f"**Prefix:** `{prefix}` or use Slash Commands (`/`).")
             embed.add_field(name="📻 Radio Commands", value=(
-                f"**`/list`** / `{prefix}list`\n› **Browse & filter stations** by country or tag, then pick one from the menu to play it instantly.\n\n"
-                f"**`/play <query>`** / `{prefix}play <query>`\n› Play a station by **Name** or **Number**.\n› *Example:* `/play 1` or `/play lofi`\n\n"
-                f"**`/now`** / `{prefix}now`\n› See what's currently playing.\n\n"
+                f"**`/list`** / `{prefix}list`\n› **Browse & filter stations** by country or tag, press 🔎 **Search** to filter by text, then pick one to play.\n\n"
+                f"**`/play <query>`** / `{prefix}play <query>`\n› Play a station with **autocomplete** — start typing and pick from the list.\n› *Example:* `/play dzrh` or `/play jazz`\n› If a station is down, I automatically try the next best one from the same country.\n\n"
+                f"**`/now`** / `{prefix}now`\n› See what's playing, with country, tags, uptime and volume.\n\n"
                 f"**`/stop`** / `{prefix}stop`\n› Stop playback.\n\n"
                 f"**`/leave`** / `{prefix}dc`\n› Disconnect me from the voice channel."), inline=False)
-            embed.add_field(name="▶️ Controls", value=f"React with {config.STOP_REACTION} on the player message to stop playback.", inline=False)
+            embed.add_field(name="▶️ Controls", value=(
+                f"**`/volume [0-200]`**\n› Show or set the volume.\n\n"
+                f"**`/pause`** · **`/resume`**\n› Pause and resume the current stream.\n\n"
+                f"**`/sleep 30m`**\n› Stop automatically after a delay (`30m`, `1h30m`, `90s`). `/sleep off` cancels.\n\n"
+                f"**`/fav`** · **`/unfav`** · **`/favs`**\n› Save stations you love and play them from a menu.\n\n"
+                f"React with {config.STOP_REACTION} to stop, {config.VOTE_UP_REACTION} / {config.VOTE_DOWN_REACTION} to vote on the station.\n\n"
+                f"**`/padoru`**\n› 🎄 Padoru padoru padoru padoru — loops forever."), inline=False)
 
         # Page 2: AI Assistant
         elif page_num == 1:

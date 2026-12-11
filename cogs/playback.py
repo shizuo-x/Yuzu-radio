@@ -274,6 +274,8 @@ class Playback(commands.Cog):
                 f"reads={getattr(counter, 'reads', -1)} "
                 f"dave_session={dave_session is not None} "
                 f"dave_ready={bool(getattr(conn, 'dave_ready', False))} "
+                f"session_ready={bool(getattr(dave_session, 'ready', False))} "
+                f"downgraded={bool(getattr(conn, 'dave_downgraded', False))} "
                 f"proto={getattr(conn, 'dave_protocol_version', None)} "
                 f"self_mute={getattr(voice_client, 'self_mute', None)} "
                 f"self_deaf={getattr(voice_client, 'self_deaf', None)} "
@@ -648,6 +650,11 @@ class Playback(commands.Cog):
                 vc = guild.voice_client if guild else None # Resolve the live client each iteration (I9)
                 if vc and vc.is_connected() and (vc.is_playing() or vc.is_paused()):
                     state['last_playing_at'] = now # Refreshed whenever audio is observed
+                    # Periodic transport snapshot (once a minute) so a silent-but-playing
+                    # guild can be diagnosed while the listener is actually present.
+                    if now - state.get('_last_voice_diag', 0) >= 60:
+                        state['_last_voice_diag'] = now
+                        self._log_voice_diagnostics(guild_id, vc)
                     continue
                 if state.get('starting_at') is not None: continue # Mid-connect/verify grace; never fire here (I8)
                 last_playing_at = state.get('last_playing_at')

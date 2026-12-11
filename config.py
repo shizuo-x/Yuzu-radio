@@ -61,7 +61,7 @@ POCKETBASE_URLS = os.getenv('POCKETBASE_URLS', '')
 STATIONS_FILE = os.path.join(os.path.dirname(__file__), 'stations.json')
 
 # --- Logging ---
-LOG_LEVEL = logging.INFO
+LOG_LEVEL = getattr(logging, os.getenv('LOG_LEVEL', 'INFO').upper(), logging.INFO)
 
 # --- Intents ---
 INTENTS = discord.Intents.all()

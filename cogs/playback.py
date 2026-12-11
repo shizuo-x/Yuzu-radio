@@ -269,9 +269,13 @@ class Playback(commands.Cog):
             counter = state.get('_source_counter')
             conn = getattr(voice_client, '_connection', None)
             dave_session = getattr(conn, 'dave_session', None)
+            try:
+                humans = len([m for m in voice_client.channel.members if not m.bot])
+            except Exception:
+                humans = -1
             logger.info(
                 f"[voice-diag] bytes_pulled={getattr(counter, 'bytes_read', -1)} "
-                f"reads={getattr(counter, 'reads', -1)} "
+                f"reads={getattr(counter, 'reads', -1)} humans={humans} "
                 f"dave_session={dave_session is not None} "
                 f"dave_ready={bool(getattr(conn, 'dave_ready', False))} "
                 f"session_ready={bool(getattr(dave_session, 'ready', False))} "
@@ -533,7 +537,6 @@ class Playback(commands.Cog):
     async def on_voice_state_update(self, member, before, after):
         """Handle voice state changes, especially for the bot itself."""
         if member.id != self.bot.user.id: return # Only care about the bot's state
-
         guild_id = member.guild.id
         state = self.bot.guild_states.get(guild_id)
 

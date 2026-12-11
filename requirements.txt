@@ -1,6 +1,14 @@
-discord.py[voice]>=2.0.0
+discord.py[voice]>=2.7.1,<2.8
 python-dotenv
 aiohttp>=3.8.0
 Pillow>=9.0.0
 aiosqlite>=0.17.0
 google-generativeai>=0.3.2
+
+# DAVE (Discord's mandatory E2EE for voice) needs the davey extension.
+# discord.py 2.7.1 calls process_commit()/process_welcome() but NOT
+# prepare_transition()/execute_transition(). davey 0.2.0 (2026-11-02) moved epoch key
+# derivation into prepare_transition(), so with 0.2.0 the session never becomes ready,
+# frames go out unencrypted and Discord drops them: the bot shows "playing" and
+# nobody hears anything. Cap below 0.2 until discord.py ships the 0.2 bridge.
+davey>=0.1.6,<0.2

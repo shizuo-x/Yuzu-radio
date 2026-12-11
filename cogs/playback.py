@@ -52,6 +52,38 @@ def build_local_audio_source(path: str, ffmpeg_factory=None):
     factory = ffmpeg_factory or discord.FFmpegPCMAudio
     return factory(path, before_options='-stream_loop -1', options='-vn -loglevel warning')
 
+class _CountedSource(discord.AudioSource):
+    """Pass-through wrapper that counts what discord.py's player actually pulls.
+
+    Distinguishes "we produced audio" from "the voice layer consumed it", which is
+    the difference between a broken source and a broken voice transport.
+    """
+
+    def __init__(self, source):
+        self._source = source
+        self.bytes_read = 0
+        self.reads = 0
+
+    def read(self):
+        data = self._source.read()
+        if data:
+            self.bytes_read += len(data)
+            self.reads += 1
+        return data
+
+    def is_opus(self):
+        try:
+            return self._source.is_opus()
+        except Exception:
+            return False
+
+    def cleanup(self):
+        try:
+            self._source.cleanup()
+        except Exception:
+            pass
+
+
 class Playback(commands.Cog):
     """Handles voice connection, radio playback, related commands and tasks."""
 
@@ -226,6 +258,30 @@ class Playback(commands.Cog):
         logger.info(f"[{guild_id}] Stream probe unhealthy: HTTP {status}, type='{content_type}', no bytes received.")
         return "That station looks offline right now (no audio received), try another."
 
+    def _log_voice_diagnostics(self, guild_id: int, voice_client):
+        """One-line transport snapshot.
+
+        bytes_pulled > 0 proves the player is consuming our audio, which narrows a
+        silent playback to the voice transport (DAVE/encryption) instead of the source.
+        """
+        try:
+            state = self.bot.guild_states.get(guild_id) or {}
+            counter = state.get('_source_counter')
+            conn = getattr(voice_client, '_connection', None)
+            dave_session = getattr(conn, 'dave_session', None)
+            logger.info(
+                f"[voice-diag] bytes_pulled={getattr(counter, 'bytes_read', -1)} "
+                f"reads={getattr(counter, 'reads', -1)} "
+                f"dave_session={dave_session is not None} "
+                f"dave_ready={bool(getattr(conn, 'dave_ready', False))} "
+                f"proto={getattr(conn, 'dave_protocol_version', None)} "
+                f"self_mute={getattr(voice_client, 'self_mute', None)} "
+                f"self_deaf={getattr(voice_client, 'self_deaf', None)} "
+                f"opus_loaded={discord.opus.is_loaded()}"
+            )
+        except Exception:
+            logger.exception("voice diagnostics failed")
+
     def _cancel_sleep_task(self, guild_id: int):
         """Clears a pending /sleep timer; a new play, stop or leave supersedes it."""
         state = self.bot.guild_states.get(guild_id)
@@ -289,9 +345,11 @@ class Playback(commands.Cog):
                 audio_source = discord.FFmpegPCMAudio(stream_url, **ffmpeg_options)
             # Wrap in a volume transformer so /volume works on live streams and files alike
             source = discord.PCMVolumeTransformer(audio_source, volume=volume)
+            counter = _CountedSource(source)
+            state['_source_counter'] = counter
             play_epoch = state.get('play_epoch', 0)
             after_callback = functools.partial(self.after_playback_handler, guild_id, play_epoch) # Epoch makes superseded callbacks stale (I1)
-            voice_client.play(source, after=after_callback)
+            voice_client.play(counter, after=after_callback)
 
             logger.info(f"[{guild_id}] FFmpeg playback started for {stream_name}")
             state['retries'] = 0 # Retries reset ONLY on a successful start (I7)
@@ -438,6 +496,7 @@ class Playback(commands.Cog):
             await asyncio.sleep(PLAY_VERIFY_GRACE) # I4: give the source a moment before trusting it
             if voice_client.is_playing():
                 logger.info(f"[{guild_id}] Playback verified playing for '{stream_name}'.")
+                self._log_voice_diagnostics(guild_id, voice_client)
                 return f"▶️ Now playing: `{stream_name}`"
 
             # Verification failed: return a real error (I4); reconnect paths post the notice (I5)

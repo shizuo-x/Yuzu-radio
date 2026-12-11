@@ -156,6 +156,30 @@ ok('-stream_loop' in (cap['kw'].get('before_options') or ''),
 ok('-stream_loop' not in (cap['kw'].get('options') or ''),
    '-stream_loop is NOT passed after -i (that made /padoru exit instantly with no audio)')
 
+# ---------------------------------------------------------------- counted source
+from cogs.playback import _CountedSource  # noqa: E402
+
+
+class FakeSrc:
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+
+    def read(self):
+        return self.chunks.pop(0) if self.chunks else b''
+
+    def is_opus(self):
+        return False
+
+    def cleanup(self):
+        pass
+
+
+cs = _CountedSource(FakeSrc([b'a' * 100, b'b' * 50, b'']))
+cs.read(); cs.read(); cs.read()
+ok(cs.bytes_read == 150, 'counted source sums the bytes the player pulls')
+ok(cs.reads == 2, 'counted source counts only non-empty reads')
+ok(cs.is_opus() is False, 'counted source forwards is_opus')
+
 # ---------------------------------------------------------------- command registration
 from cogs.playback import Playback  # noqa: E402
 from cogs.controls import Controls  # noqa: E402

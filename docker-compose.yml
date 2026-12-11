@@ -10,6 +10,11 @@ services:
     env_file:
       - .env
 
+    environment:
+      # Optional log level override (INFO default). Diagnosing voice/DAVE needs
+      # LOG_LEVEL=DEBUG; nothing else in the stack reads it.
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+
     extra_hosts:
       # Lets the container reach services on the Docker HOST (e.g. PocketBase
       # published on the same machine) via http://host.docker.internal:8090.

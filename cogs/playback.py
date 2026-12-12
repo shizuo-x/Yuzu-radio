@@ -228,6 +228,8 @@ class Playback(commands.Cog):
         state = self.bot.guild_states.get(guild_id) or {}
         if state.get('local_file'):
             return None  # Local assets: existence is verified at play time, no HTTP probe
+        if state.get('skip_probe'):
+            return None  # e.g. a yt-dlp URL: already validated, and ranged probes can 403
         if not self.bot.http_session or self.bot.http_session.closed:
             logger.warning(f"[{guild_id}] Stream probe skipped: HTTP session unavailable.")
             return None # Cannot probe; let normal playback error handling decide
@@ -447,14 +449,14 @@ class Playback(commands.Cog):
             await self._notify_playback_failure(guild_id, "⚠️ Couldn't resume playback — saved state was incomplete. Playback stopped.") # I5
             return
 
-        result = await self.ensure_voice_and_play(guild_id, vc_id, txt_id, url, name, req_id, is_manual_play=False, local_file=state.get('local_file'))
+        result = await self.ensure_voice_and_play(guild_id, vc_id, txt_id, url, name, req_id, is_manual_play=False, local_file=state.get('local_file'), skip_probe=state.get('skip_probe', False))
         if not result.startswith("▶️") and state.get('should_play'):
             # Give-up paths that already posted a notice clear should_play; post only for otherwise-silent failures (I5)
             logger.warning(f"[{guild_id}] Reconnect attempt failed: {result}")
             await self._notify_playback_failure(guild_id, f"⚠️ Couldn't resume `{name}` automatically. Playback stopped — try playing it again.")
 
 
-    async def ensure_voice_and_play(self, guild_id: int, voice_channel_id: Optional[int], text_channel_id: Optional[int], stream_url: str, stream_name: str, requester_id: Optional[int], is_manual_play: bool = False, local_file: Optional[str] = None):
+    async def ensure_voice_and_play(self, guild_id: int, voice_channel_id: Optional[int], text_channel_id: Optional[int], stream_url: str, stream_name: str, requester_id: Optional[int], is_manual_play: bool = False, local_file: Optional[str] = None, skip_probe: bool = False):
         """Connects/moves to VC and initiates playback. Main entry point for playing."""
         guild = self.bot.get_guild(guild_id)
         if not guild: logger.error(f"[{guild_id}] EnsureVP: Guild not found."); return "Error: Guild not found."
@@ -475,6 +477,7 @@ class Playback(commands.Cog):
             'now_playing_message_id': self.bot.guild_states[guild_id].get('now_playing_message_id'),
             'current_metadata': None, 'is_resuming': not is_manual_play,
             'local_file': local_file,
+            'skip_probe': skip_probe,
             'volume': self.bot.guild_states[guild_id].get('volume', DEFAULT_VOLUME),
             'play_epoch': self.bot.guild_states[guild_id].get('play_epoch', 0) + 1, # Supersedes the live source's callbacks (I1/I3)
             'starting_at': time.monotonic(), # Watchdog grace while connecting/verifying (I8)
@@ -529,7 +532,7 @@ class Playback(commands.Cog):
             return
 
         logger.info(f"[{guild_id}] Attempting resume: VC={voice_channel_id}, Stream={stream_name}")
-        await self.ensure_voice_and_play(guild_id, voice_channel_id, text_channel_id, stream_url, stream_name, requester_id, is_manual_play=False)
+        await self.ensure_voice_and_play(guild_id, voice_channel_id, text_channel_id, stream_url, stream_name, requester_id, is_manual_play=False, skip_probe=False)
 
 
     # --- Listeners ---
@@ -839,7 +842,7 @@ class Playback(commands.Cog):
             self.health.save()
             result = await self.ensure_voice_and_play(
                 guild_id, voice_channel.id, text_channel_id, url, name, user.id,
-                is_manual_play=True)
+                is_manual_play=True, skip_probe=False)
             if result.startswith("▶️"):
                 if attempt:
                     logger.info(f"[{guild_id}] Failover succeeded with '{name}'.")

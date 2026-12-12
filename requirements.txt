@@ -12,3 +12,7 @@ google-generativeai>=0.3.2
 # frames go out unencrypted and Discord drops them: the bot shows "playing" and
 # nobody hears anything. Cap below 0.2 until discord.py ships the 0.2 bridge.
 davey>=0.1.6,<0.2
+
+# /yt: YouTube extraction. Unpinned on purpose - extractors break weekly and a
+# rebuild is how this gets patched. Needs a JS runtime (see Dockerfile: deno).
+yt-dlp>=2025.1.1

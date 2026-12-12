@@ -430,7 +430,8 @@ class Utility(commands.Cog):
                 f"**`/sleep 30m`**\n› Stop automatically after a delay (`30m`, `1h30m`, `90s`). `/sleep off` cancels.\n\n"
                 f"**`/fav`** · **`/unfav`** · **`/favs`**\n› Save stations you love and play them from a menu.\n\n"
                 f"React with {config.STOP_REACTION} to stop, {config.VOTE_UP_REACTION} / {config.VOTE_DOWN_REACTION} to vote on the station.\n\n"
-                f"**`/padoru`**\n› 🎄 Padoru padoru padoru padoru — loops forever."), inline=False)
+                f"**`/padoru`**\n› 🎄 Padoru padoru padoru padoru — loops forever.\n\n"
+                f"**`/yt <link>`**\n› Play audio from any **YouTube** link (or type words to search). Uses `/stop` to end it."), inline=False)
 
         # Page 2: AI Assistant
         elif page_num == 1:

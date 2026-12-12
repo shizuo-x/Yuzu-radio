@@ -14,6 +14,10 @@ services:
       # Optional log level override (INFO default). Diagnosing voice/DAVE needs
       # LOG_LEVEL=DEBUG; nothing else in the stack reads it.
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      # /yt mp3 cache: bounded LRU on the big HDD (see the volume below).
+      - YT_CACHE_DIR=/cache/yt
+      - YT_CACHE_MAX_BYTES=${YT_CACHE_MAX_BYTES:-10737418240}
+      - YT_CACHE_MAX_AGE_DAYS=${YT_CACHE_MAX_AGE_DAYS:-30}
 
     extra_hosts:
       # Lets the container reach services on the Docker HOST (e.g. PocketBase
@@ -27,4 +31,6 @@ services:
       # The bot's code lives in /app, and it writes data to /app/data.
       # This keeps the data separate from the code inside the container.
       - ./data:/app/data
+      # /yt mp3 cache — lives on the big HDD, capped at YT_CACHE_MAX_BYTES (10 GiB).
+      - /mnt/hdd1/yuzu-ytcache:/cache/yt
       # - ./logs:/app/logs

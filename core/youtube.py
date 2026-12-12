@@ -123,6 +123,67 @@ def parse_info(payload: str) -> dict:
     }
 
 
+def video_url(video_id: str) -> str:
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def probe_target(target: str, limit: int = 50, timeout: int = 90) -> dict:
+    """Classifies a link/search without downloading anything.
+
+    Returns {'kind': 'video'|'playlist', 'title': str, 'entries': [{id, title, url, duration}]}.
+    Flat-playlist keeps this fast: one request, no per-video extraction.
+    """
+    cmd = [
+        YTDLP_BIN, '--dump-single-json', '--flat-playlist', '--yes-playlist',
+        '--no-warnings', '--socket-timeout', '15', build_target(target),
+    ]
+    logger.info(f"yt-dlp probe: {target[:100]}")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise YouTubeError("yt-dlp isn't installed in this image.")
+    except subprocess.TimeoutExpired:
+        raise YouTubeError("YouTube took too long to answer — try again.")
+
+    if proc.returncode != 0:
+        logger.warning(f"yt-dlp probe failed rc={proc.returncode}: {(proc.stderr or '')[-300:]}")
+        raise YouTubeError(friendly_error(proc.stderr))
+
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        raise YouTubeError("Couldn't parse yt-dlp's playlist output.")
+
+    entries = []
+    if data.get('_type') == 'playlist' or data.get('entries'):
+        for item in (data.get('entries') or []):
+            if not item or not item.get('id'):
+                continue
+            entries.append({
+                'id': item['id'],
+                'title': (item.get('title') or 'Untitled').strip(),
+                'url': item.get('url') if str(item.get('url') or '').startswith('http') else video_url(item['id']),
+                'duration': item.get('duration'),
+            })
+            if len(entries) >= limit:
+                break
+        if not entries:
+            raise YouTubeError("That playlist appears to be empty.")
+        return {'kind': 'playlist',
+                'title': (data.get('title') or 'Playlist').strip(),
+                'entries': entries}
+
+    if not data.get('id'):
+        raise YouTubeError("YouTube returned no video for that link.")
+    entry = {
+        'id': data['id'],
+        'title': (data.get('title') or 'YouTube audio').strip(),
+        'url': video_url(data['id']),
+        'duration': data.get('duration'),
+    }
+    return {'kind': 'video', 'title': entry['title'], 'entries': [entry]}
+
+
 def resolve(text: str, timeout: int = DEFAULT_TIMEOUT) -> dict:
     """Resolves a link or search text into {title, url, duration, is_live, ...}."""
     target = build_target(text)

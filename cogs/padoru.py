@@ -52,6 +52,11 @@ class Padoru(commands.Cog):
         if ctx.interaction:
             await ctx.defer(ephemeral=False)
 
+        # Padoru supersedes any /yt queue.
+        _state = self.bot.guild_states.setdefault(ctx.guild.id, {})
+        _state.pop('yt_queue', None)
+        _state['yt_session'] = None
+
         result = await playback.ensure_voice_and_play(
             ctx.guild.id,
             ctx.author.voice.channel.id,

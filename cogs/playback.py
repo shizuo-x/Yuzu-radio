@@ -41,8 +41,8 @@ DEFAULT_VOLUME = 1.0            # 100%
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets')
 
 
-def build_local_audio_source(path: str, ffmpeg_factory=None):
-    """FFmpeg source that loops a local file forever.
+def build_local_audio_source(path: str, ffmpeg_factory=None, loop: bool = True):
+    """FFmpeg source for a local file. `loop=False` plays it once (/yt tracks).
 
     discord.py assembles argv as [before_options..., '-i', source, options...].
     `-stream_loop` is an INPUT option, so it MUST sit in before_options; putting it
@@ -50,7 +50,9 @@ def build_local_audio_source(path: str, ffmpeg_factory=None):
     surfaces as "/padoru: didn't start in time" with ~0 bytes of audio.
     """
     factory = ffmpeg_factory or discord.FFmpegPCMAudio
-    return factory(path, before_options='-stream_loop -1', options='-vn -loglevel warning')
+    if loop:
+        return factory(path, before_options='-stream_loop -1', options='-vn -loglevel warning')
+    return factory(path, options='-vn -loglevel warning')
 
 class _CountedSource(discord.AudioSource):
     """Pass-through wrapper that counts what discord.py's player actually pulls.
@@ -290,6 +292,19 @@ class Playback(commands.Cog):
         except Exception:
             logger.exception("voice diagnostics failed")
 
+    async def _advance_yt_queue(self, guild_id: int):
+        """Hands control to the YouTube cog so the next cached track plays."""
+        cog = self.bot.get_cog('YouTube')
+        if not cog:
+            logger.warning(f"[{guild_id}] No YouTube cog to advance the queue.")
+            return
+        try:
+            played = await cog.play_next(guild_id)
+            if not played:
+                logger.info(f"[{guild_id}] /yt queue could not advance (empty or unplayable).")
+        except Exception:
+            logger.exception(f"[{guild_id}] /yt queue advance failed")
+
     def _cancel_sleep_task(self, guild_id: int):
         """Clears a pending /sleep timer; a new play, stop or leave supersedes it."""
         state = self.bot.guild_states.get(guild_id)
@@ -346,7 +361,7 @@ class Playback(commands.Cog):
                     await self._notify_playback_failure(guild_id, f"⚠️ Local audio `{os.path.basename(local_file)}` is missing from the image.")
                     return False
                 # -stream_loop -1 (in before_options) makes the file repeat forever
-                audio_source = build_local_audio_source(local_file)
+                audio_source = build_local_audio_source(local_file, loop=bool(state.get('local_loop', True)))
                 logger.info(f"[{guild_id}] Looping local audio: {os.path.basename(local_file)}")
             else:
                 ffmpeg_options = {'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -analyzeduration 5000000 -probesize 5000000', 'options': '-vn -loglevel warning'}
@@ -423,8 +438,27 @@ class Playback(commands.Cog):
                 logger.info(f"[{guild_id}] Playback error occurred, but should_play=False (manual stop during error?). Not attempting reconnect.")
                 state['should_play'] = False; state['retries'] = 0; self.bot.save_state()
         else:
-            # Playback finished without error (manual stop, or potentially stream ending cleanly)
-            logger.info(f"[{guild_id}] Playback ended without error in 'after' handler. Assuming manual stop or natural end.")
+            # Playback finished without error (manual stop, or a track reaching its end)
+            logger.info(f"[{guild_id}] Playback ended without error in 'after' handler "
+                        f"(local_loop={state.get('local_loop')}, "
+                        f"queued={len(state.get('yt_queue') or [])}).")
+            if should_play and not state.get('local_loop', True) and state.get('yt_queue'):
+                logger.info(f"[{guild_id}] Advancing the /yt queue "
+                            f"({len(state['yt_queue'])} track(s) left).")
+                try:
+                    asyncio.run_coroutine_threadsafe(self._advance_yt_queue(guild_id), self.bot.loop)
+                except Exception:
+                    logger.exception(f"[{guild_id}] Failed to schedule /yt queue advance")
+                return  # the queue owns playback state now
+            if should_play and not state.get('local_loop', True) and state.get('yt_session'):
+                # Last queued track finished: say so instead of going quiet.
+                try:
+                    asyncio.run_coroutine_threadsafe(
+                        self._notify_playback_failure(guild_id, "✅ YouTube queue finished."),
+                        self.bot.loop)
+                except Exception:
+                    pass
+                state['yt_session'] = None
             state['should_play'] = False; state['retries'] = 0; self.bot.save_state()
 
 
@@ -456,7 +490,7 @@ class Playback(commands.Cog):
             await self._notify_playback_failure(guild_id, f"⚠️ Couldn't resume `{name}` automatically. Playback stopped — try playing it again.")
 
 
-    async def ensure_voice_and_play(self, guild_id: int, voice_channel_id: Optional[int], text_channel_id: Optional[int], stream_url: str, stream_name: str, requester_id: Optional[int], is_manual_play: bool = False, local_file: Optional[str] = None, skip_probe: bool = False):
+    async def ensure_voice_and_play(self, guild_id: int, voice_channel_id: Optional[int], text_channel_id: Optional[int], stream_url: str, stream_name: str, requester_id: Optional[int], is_manual_play: bool = False, local_file: Optional[str] = None, skip_probe: bool = False, local_loop: bool = True):
         """Connects/moves to VC and initiates playback. Main entry point for playing."""
         guild = self.bot.get_guild(guild_id)
         if not guild: logger.error(f"[{guild_id}] EnsureVP: Guild not found."); return "Error: Guild not found."
@@ -477,6 +511,7 @@ class Playback(commands.Cog):
             'now_playing_message_id': self.bot.guild_states[guild_id].get('now_playing_message_id'),
             'current_metadata': None, 'is_resuming': not is_manual_play,
             'local_file': local_file,
+            'local_loop': local_loop,
             'skip_probe': skip_probe,
             'volume': self.bot.guild_states[guild_id].get('volume', DEFAULT_VOLUME),
             'play_epoch': self.bot.guild_states[guild_id].get('play_epoch', 0) + 1, # Supersedes the live source's callbacks (I1/I3)
@@ -785,6 +820,11 @@ class Playback(commands.Cog):
         """Shared logic called by hybrid command handler."""
         if not voice_channel: return "You need to be in a voice channel."
         if not text_channel_id: logger.error(f"[{guild_id}] Play fail: No text channel."); return "Error: Missing text channel."
+
+        # A radio play supersedes any /yt queue: those tracks are mp3 files, not stations.
+        _st = self.bot.guild_states.setdefault(guild_id, {})
+        _st.pop('yt_queue', None)
+        _st['yt_session'] = None
 
         stream_lookup_key = stream_input.strip('<>') # Clean input for dictionary lookup
         stream_url = stream_lookup_key # Assume it's a URL initially

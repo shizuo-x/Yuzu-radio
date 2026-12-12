@@ -14,5 +14,7 @@ google-generativeai>=0.3.2
 davey>=0.1.6,<0.2
 
 # /yt: YouTube extraction. Unpinned on purpose - extractors break weekly and a
-# rebuild is how this gets patched. Needs a JS runtime (see Dockerfile: deno).
-yt-dlp>=2025.1.1
+# rebuild is how this gets patched. [default] pulls yt-dlp-ejs (the JS challenge
+# solver scripts for YouTube's nsig); deno as the runtime comes from the Dockerfile.
+# Runtime alone is not enough: without yt-dlp-ejs you get "Signature solving failed".
+yt-dlp[default]>=2025.1.1

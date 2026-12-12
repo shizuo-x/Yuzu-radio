@@ -14,59 +14,122 @@ from core.bot import RadioBot
 
 logger = logging.getLogger('discord_bot.cogs.confessions')
 
-# --- UI Components (Unchanged) ---
+def _embed_quote(text: str, limit: int = 1000) -> str:
+    """Formats a message as an embed quote, truncating to stay under the 1024-char field limit."""
+    text = text.strip()
+    if len(text) > limit: text = text[:limit].rstrip() + "…"
+    return f">>> {text}"
+
+async def _block_confession_party(interaction: discord.Interaction, confession_id: int, block_confessor: bool):
+    """Blocks the confessor (when clicked by the target) or the target (when clicked by the confessor)."""
+    await interaction.response.defer(ephemeral=True)
+    async with aiosqlite.connect(config.CONFESSIONS_DB_FILE) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT confessor_id, target_id FROM confessions WHERE id = ?", (confession_id,)) as cursor: confession_data = await cursor.fetchone()
+        if not confession_data: await interaction.followup.send("Error: Could not find original confession data.", ephemeral=True); return
+        blocked_id = confession_data['confessor_id'] if block_confessor else confession_data['target_id']
+        async with db.execute("SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?", (interaction.user.id, blocked_id)) as cursor:
+            if await cursor.fetchone(): await interaction.followup.send("You have already blocked this user.", ephemeral=True); return
+        await db.execute("INSERT INTO blocks (blocker_id, blocked_id) VALUES (?, ?)", (interaction.user.id, blocked_id)); await db.commit()
+    await interaction.followup.send("This user has been blocked. You will not receive further messages from them.", ephemeral=True)
+
+# --- UI Components ---
 class ReplyModal(discord.ui.Modal, title="Send a Reply"):
     reply_text = discord.ui.TextInput(label="Your Reply", style=discord.TextStyle.paragraph, placeholder="Type your reply here...", required=True, max_length=1500)
-    def __init__(self, bot: RadioBot, confession_id: int):
-        super().__init__(); self.bot = bot; self.confession_id = confession_id
+    def __init__(self, confession_id: int):
+        super().__init__(); self.confession_id = confession_id
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         async with aiosqlite.connect(config.CONFESSIONS_DB_FILE) as db:
             db.row_factory = aiosqlite.Row
             async with db.execute("SELECT * FROM confessions WHERE id = ?", (self.confession_id,)) as cursor: confession_data = await cursor.fetchone()
-            if not confession_data: await interaction.followup.send("❌ Error: Could not find original confession.", ephemeral=True); return
-            confessor_id = confession_data['confessor_id']; original_message = confession_data['message_content']
-            async with db.execute("SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?", (confessor_id, interaction.user.id)) as cursor:
+            if not confession_data: await interaction.followup.send("❌ Error: Could not find the original confession.", ephemeral=True); return
+            confessor_id = confession_data['confessor_id']; target_id = confession_data['target_id']
+            # Figure out which side of the conversation is replying, and who receives the message
+            if interaction.user.id == target_id: recipient_id = confessor_id; recipient_is_confessor = True
+            elif interaction.user.id == confessor_id: recipient_id = target_id; recipient_is_confessor = False
+            else: await interaction.followup.send("❌ This conversation does not belong to you.", ephemeral=True); return
+            async with db.execute("SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?", (recipient_id, interaction.user.id)) as cursor:
                 if await cursor.fetchone(): await interaction.followup.send("❌ This user is unavailable.", ephemeral=True); return
-        try: confessor = await self.bot.fetch_user(confessor_id)
-        except discord.NotFound: await interaction.followup.send("❌ Error: Could not find the original sender.", ephemeral=True); return
-        reply_embed = discord.Embed(title="💌 A Reply to Your Confession", color=discord.Color.green(), timestamp=datetime.datetime.now(datetime.timezone.utc))
-        reply_embed.add_field(name="Your Original Message:", value=f">>> {original_message}", inline=False)
-        reply_embed.add_field(name="Their Reply:", value=f">>> {self.reply_text.value}", inline=False)
+            # Context shown to the recipient: their own last message in this thread (what the reply responds to)
+            context_message = None; context_is_original = False
+            async with db.execute("SELECT message_content FROM confession_messages WHERE confession_id = ? AND sender_id = ? ORDER BY id DESC LIMIT 1", (self.confession_id, recipient_id)) as cursor: row = await cursor.fetchone()
+            if row: context_message = row['message_content']
+            elif recipient_is_confessor: context_message = confession_data['message_content']; context_is_original = True
+            await db.execute("INSERT INTO confession_messages (confession_id, sender_id, message_content, timestamp) VALUES (?, ?, ?, ?)", (self.confession_id, interaction.user.id, self.reply_text.value, datetime.datetime.now(datetime.timezone.utc)))
+            await db.commit()
+        try: recipient = await interaction.client.fetch_user(recipient_id)
+        except discord.NotFound: await interaction.followup.send("❌ Error: Could not find the other user.", ephemeral=True); return
+        if recipient_is_confessor:
+            reply_embed = discord.Embed(title="💌 A Reply to Your Confession", color=discord.Color.green(), timestamp=datetime.datetime.now(datetime.timezone.utc))
+            reply_embed.add_field(name="Your Original Message:" if context_is_original else "Your Last Message:", value=_embed_quote(context_message), inline=False)
+            reply_embed.add_field(name="Their Reply:", value=_embed_quote(self.reply_text.value), inline=False)
+            view = ConfessionReplyView(self.confession_id)
+        else:
+            reply_embed = discord.Embed(title="💌 Anonymous Conversation", color=discord.Color.green(), timestamp=datetime.datetime.now(datetime.timezone.utc))
+            if context_message: reply_embed.add_field(name="Your Last Message:", value=_embed_quote(context_message), inline=False)
+            reply_embed.add_field(name="Their Reply:", value=_embed_quote(self.reply_text.value), inline=False)
+            view = ConfessionView(self.confession_id)
         try:
-            await confessor.send(embed=reply_embed)
+            await recipient.send(embed=reply_embed, view=view)
             await interaction.followup.send("✅ Your reply has been sent!", ephemeral=True)
-        except discord.Forbidden: await interaction.followup.send("❌ Could not deliver reply. Sender may have DMs closed or blocked me.", ephemeral=True)
+        except discord.Forbidden: await interaction.followup.send("❌ Could not deliver reply. They may have DMs closed or blocked me.", ephemeral=True)
 
-class ConfessionView(discord.ui.View):
-    def __init__(self, bot: RadioBot, confession_id: int):
-        super().__init__(timeout=None); self.bot = bot
-        self.stop_all_button.custom_id = f"confession_deactivate_all:{confession_id}"
-        self.block_sender_button.custom_id = f"confession_block_sender:{confession_id}"
-        self.reply_button.custom_id = f"confession_reply:{confession_id}"
-    @discord.ui.button(label="Stop All Confessions", style=discord.ButtonStyle.grey, emoji="🔕")
-    async def stop_all_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+class ConfessionReplyButton(discord.ui.DynamicItem[discord.ui.Button], template=r"confession_reply:(?P<confession_id>\d+)"):
+    def __init__(self, confession_id: int):
+        super().__init__(discord.ui.Button(label="Reply", style=discord.ButtonStyle.primary, emoji="💬", custom_id=f"confession_reply:{confession_id}"))
+        self.confession_id = confession_id
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match) -> "ConfessionReplyButton":
+        return cls(int(match["confession_id"]))
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(ReplyModal(self.confession_id))
+
+class ConfessionStopAllButton(discord.ui.DynamicItem[discord.ui.Button], template=r"confession_deactivate_all:(?P<confession_id>\d+)"):
+    def __init__(self, confession_id: int):
+        super().__init__(discord.ui.Button(label="Stop All Confessions", style=discord.ButtonStyle.grey, emoji="🔕", custom_id=f"confession_deactivate_all:{confession_id}"))
+        self.confession_id = confession_id
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match) -> "ConfessionStopAllButton":
+        return cls(int(match["confession_id"]))
+    async def callback(self, interaction: discord.Interaction):
         async with aiosqlite.connect(config.CONFESSIONS_DB_FILE) as db: await db.execute("INSERT OR REPLACE INTO users (user_id, can_receive, has_been_prompted) VALUES (?, ?, ?)", (interaction.user.id, False, True)); await db.commit()
         await interaction.response.send_message("You will no longer receive new confessions.", ephemeral=True)
-    @discord.ui.button(label="Block Sender", style=discord.ButtonStyle.danger, emoji="🚫")
-    async def block_sender_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer(ephemeral=True)
-        try: confession_id = int(button.custom_id.split(":")[1])
-        except (IndexError, ValueError): await interaction.followup.send("Error: Could not identify this confession.", ephemeral=True); return
-        async with aiosqlite.connect(config.CONFESSIONS_DB_FILE) as db:
-            db.row_factory = aiosqlite.Row
-            async with db.execute("SELECT confessor_id FROM confessions WHERE id = ?", (confession_id,)) as cursor: confession_data = await cursor.fetchone()
-            if not confession_data: await interaction.followup.send("Error: Could not find original confession data.", ephemeral=True); return
-            confessor_id = confession_data['confessor_id']
-            async with db.execute("SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?", (interaction.user.id, confessor_id)) as cursor:
-                if await cursor.fetchone(): await interaction.followup.send("You have already blocked this sender.", ephemeral=True); return
-            await db.execute("INSERT INTO blocks (blocker_id, blocked_id) VALUES (?, ?)", (interaction.user.id, confessor_id)); await db.commit()
-        await interaction.followup.send("This sender has been blocked.", ephemeral=True)
-    @discord.ui.button(label="Reply", style=discord.ButtonStyle.primary, emoji="💬")
-    async def reply_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        try: confession_id = int(button.custom_id.split(":")[1])
-        except (IndexError, ValueError): await interaction.response.send_message("Error: Could not identify this confession.", ephemeral=True); return
-        await interaction.response.send_modal(ReplyModal(self.bot, confession_id))
+
+class ConfessionBlockSenderButton(discord.ui.DynamicItem[discord.ui.Button], template=r"confession_block_sender:(?P<confession_id>\d+)"):
+    def __init__(self, confession_id: int):
+        super().__init__(discord.ui.Button(label="Block Sender", style=discord.ButtonStyle.danger, emoji="🚫", custom_id=f"confession_block_sender:{confession_id}"))
+        self.confession_id = confession_id
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match) -> "ConfessionBlockSenderButton":
+        return cls(int(match["confession_id"]))
+    async def callback(self, interaction: discord.Interaction):
+        await _block_confession_party(interaction, self.confession_id, block_confessor=True)
+
+class ConfessionBlockReplierButton(discord.ui.DynamicItem[discord.ui.Button], template=r"confession_block_replier:(?P<confession_id>\d+)"):
+    def __init__(self, confession_id: int):
+        super().__init__(discord.ui.Button(label="Block Replier", style=discord.ButtonStyle.danger, emoji="🚫", custom_id=f"confession_block_replier:{confession_id}"))
+        self.confession_id = confession_id
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match) -> "ConfessionBlockReplierButton":
+        return cls(int(match["confession_id"]))
+    async def callback(self, interaction: discord.Interaction):
+        await _block_confession_party(interaction, self.confession_id, block_confessor=False)
+
+class ConfessionView(discord.ui.View):
+    """Buttons on confession/conversation messages delivered to the target (receiver)."""
+    def __init__(self, confession_id: int):
+        super().__init__(timeout=None)
+        self.add_item(ConfessionStopAllButton(confession_id))
+        self.add_item(ConfessionBlockSenderButton(confession_id))
+        self.add_item(ConfessionReplyButton(confession_id))
+
+class ConfessionReplyView(discord.ui.View):
+    """Buttons on replies delivered to the confessor (sender), so the conversation can continue."""
+    def __init__(self, confession_id: int):
+        super().__init__(timeout=None)
+        self.add_item(ConfessionBlockReplierButton(confession_id))
+        self.add_item(ConfessionReplyButton(confession_id))
 
 class ApprovalView(discord.ui.View):
     def __init__(self, bot: RadioBot):
@@ -91,7 +154,7 @@ class ApprovalView(discord.ui.View):
             if accepted:
                 await db.execute("UPDATE confessions SET status = ? WHERE id = ?", ('sent', confession_data['id']))
                 embed = discord.Embed(title="💌 Anonymous Confession", description=f">>> {confession_data['message_content']}", color=discord.Color.pink(), timestamp=datetime.datetime.fromisoformat(confession_data['timestamp']))
-                await interaction.user.send(embed=embed, view=ConfessionView(self.bot, confession_data['id']))
+                await interaction.user.send(embed=embed, view=ConfessionView(confession_data['id']))
                 if confessor:
                     try: await confessor.send(f"✅ Your confession to **{interaction.user}** was delivered!")
                     except discord.Forbidden: pass
@@ -109,7 +172,7 @@ class ApprovalView(discord.ui.View):
     async def accept(self, interaction: discord.Interaction, button: discord.ui.Button): await self._handle_response(interaction, accepted=True)
     @discord.ui.button(label="Deny", style=discord.ButtonStyle.danger)
     async def deny(self, interaction: discord.Interaction, button: discord.ui.Button): await self._handle_response(interaction, accepted=False)
-    
+
 class UnblockAllView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=60.0); self.confirmed = None
@@ -127,7 +190,9 @@ class Confessions(commands.Cog):
 
     def __init__(self, bot: RadioBot):
         self.bot = bot
-        self.bot.add_view(ConfessionView(bot, confession_id=0))
+        # DynamicItem buttons match custom_ids by regex, so reply/block buttons keep
+        # working on old DMs even after bot restarts.
+        self.bot.add_dynamic_items(ConfessionReplyButton, ConfessionStopAllButton, ConfessionBlockSenderButton, ConfessionBlockReplierButton)
         self.bot.loop.create_task(self.setup_database())
         logger.info("Confessions Cog initialized.")
 
@@ -135,6 +200,7 @@ class Confessions(commands.Cog):
         async with aiosqlite.connect(config.CONFESSIONS_DB_FILE) as db:
             await db.execute("CREATE TABLE IF NOT EXISTS users (user_id BIGINT PRIMARY KEY, can_receive BOOLEAN NOT NULL, has_been_prompted BOOLEAN NOT NULL)")
             await db.execute("CREATE TABLE IF NOT EXISTS confessions (id INTEGER PRIMARY KEY AUTOINCREMENT, confessor_id BIGINT NOT NULL, target_id BIGINT NOT NULL, confessor_name TEXT NOT NULL, target_name TEXT NOT NULL, message_content TEXT NOT NULL, timestamp TIMESTAMP NOT NULL, status TEXT NOT NULL)")
+            await db.execute("CREATE TABLE IF NOT EXISTS confession_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, confession_id INTEGER NOT NULL, sender_id BIGINT NOT NULL, message_content TEXT NOT NULL, timestamp TIMESTAMP NOT NULL)")
             await db.execute("CREATE TABLE IF NOT EXISTS blocks (blocker_id BIGINT NOT NULL, blocked_id BIGINT NOT NULL, PRIMARY KEY (blocker_id, blocked_id))")
             await db.commit()
         logger.info(f"Database '{config.CONFESSIONS_DB_FILE}' is ready.")
@@ -161,7 +227,7 @@ class Confessions(commands.Cog):
         if found_user:
             logger.debug(f"Found user by global name match: {found_user}")
             return found_user
-        
+
         # 3. Fallback: Search by name/nickname in mutual guilds (less reliable but good backup)
         logger.debug(f"Global name search failed. Falling back to mutual guild search for '{clean_input}'.")
         for guild in self.bot.guilds:
@@ -171,7 +237,7 @@ class Confessions(commands.Cog):
                 if member:
                     logger.debug(f"Found user by server name/nickname: {member}")
                     return member
-        
+
         logger.warning(f"Could not find user '{clean_input}' through any method.")
         return None
 
@@ -186,7 +252,7 @@ class Confessions(commands.Cog):
         if target.id == interaction.user.id: await interaction.followup.send("You cannot confess to yourself.", ephemeral=True); return
         if not any(g.get_member(target.id) for g in self.bot.guilds if g.get_member(interaction.user.id)):
             await interaction.followup.send("You and the target user must share at least one server with me.", ephemeral=True); return
-        
+
         async with aiosqlite.connect(config.CONFESSIONS_DB_FILE) as db:
             db.row_factory = aiosqlite.Row
             async with db.execute("SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?", (target.id, interaction.user.id)) as cursor:
@@ -196,7 +262,7 @@ class Confessions(commands.Cog):
             timestamp = datetime.datetime.now(datetime.timezone.utc)
             cursor = await db.execute("INSERT INTO confessions (confessor_id, target_id, confessor_name, target_name, message_content, timestamp, status) VALUES (?, ?, ?, ?, ?, ?, ?)", (interaction.user.id, target.id, str(interaction.user), str(target), message, timestamp, 'pending_approval'))
             confession_id = cursor.lastrowid
-            
+
             # Logic Flow
             if target_settings and not target_settings['can_receive']:
                 await db.execute("UPDATE confessions SET status = ? WHERE id = ?", ('denied', confession_id))
@@ -204,21 +270,21 @@ class Confessions(commands.Cog):
             elif target_settings and target_settings['can_receive']:
                 try:
                     embed = discord.Embed(title="💌 Anonymous Confession", description=f">>> {message}", color=discord.Color.pink(), timestamp=timestamp)
-                    await target.send(embed=embed, view=ConfessionView(self.bot, confession_id))
+                    await target.send(embed=embed, view=ConfessionView(confession_id))
                     await db.execute("UPDATE confessions SET status = ? WHERE id = ?", ('sent', confession_id))
                     await interaction.followup.send("✅ Your confession has been sent!", ephemeral=True)
                 except discord.Forbidden: await interaction.followup.send("This user isn't accepting confessions (DMs may be closed).", ephemeral=True)
             else: # First Time
                 try:
                     embed = discord.Embed(title="💌 New Confession Request", description="Someone wants to send you an anonymous confession!\n\n**Do you want to receive it?**\nAccepting will show you this one message and allow future confessions.", color=discord.Color.blurple())
-                    embed.add_field(name="How does this work?", value="- **Anonymous:** You won't know who sent it.\n- **Reply:** You can reply to confessions.\n- **Block:** You can block any sender.\n- **Control:** Use `/confessions deactivate`.", inline=False)
+                    embed.add_field(name="How does this work?", value="- **Anonymous:** You won't know who sent it.\n- **Reply:** You can reply and continue the conversation.\n- **Block:** You can block any sender.\n- **Control:** Use `/confessions deactivate`.", inline=False)
                     view = ApprovalView(self.bot); message = await target.send(embed=embed, view=view); view.message = message
                     await interaction.followup.send("The user must approve confessions first. A request has been sent.", ephemeral=True)
                 except discord.Forbidden:
                     await db.execute("UPDATE confessions SET status = ? WHERE id = ?", ('denied', confession_id))
                     await interaction.followup.send("This user isn't accepting confessions (DMs may be closed).", ephemeral=True)
             await db.commit()
-    
+
     # (Management commands unchanged)
     confessions_group = app_commands.Group(name="confessions", description="Manage your confession settings.")
     @confessions_group.command(name="activate", description="Allow users to send you anonymous confessions.")

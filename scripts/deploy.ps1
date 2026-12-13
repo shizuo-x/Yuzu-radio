@@ -62,6 +62,8 @@ if ($SkipGate) {
 }
 
 Write-Host "`n== 2/4 PUSH (local $Branch -> $DeployBranch on server) ==" -ForegroundColor Cyan
+# Remember what the server is running now, so the rollback hint is real.
+$prevSha = ((git ls-remote $PushUrl "refs/heads/$DeployBranch") -split "\s+")[0]
 git push $PushUrl "${Branch}:refs/heads/$DeployBranch"
 if ($LASTEXITCODE -ne 0) { Write-Host "push failed." -ForegroundColor Red; exit 1 }
 
@@ -110,7 +112,9 @@ $ok = ($verify -match "Logged in") -and -not ($verify -match "Traceback")
 if ($ok) {
     $sha = git rev-parse --short HEAD
     Write-Host "`nDEPLOY OK  ($Branch @ $sha -> $DeployBranch)" -ForegroundColor Green
-    Write-Host "Rollback:  ssh $Server `"cd $ServerRepo && git checkout main && docker compose up -d --build`""
+    if ($prevSha) {
+        Write-Host "Rollback:  ssh $Server `"cd $ServerRepo && git checkout $($prevSha.Substring(0,7)) && docker compose build && docker compose up -d`""
+    }
 } else {
     Write-Host "`nVERIFY FAILED - inspect logs: ssh $Server `"docker logs yuzu-discord-bot --tail 100`"" -ForegroundColor Red
     exit 1

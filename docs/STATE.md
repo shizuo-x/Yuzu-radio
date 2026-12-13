@@ -33,7 +33,8 @@ pre-revamp parachute, not the previous revamp commit.
 
 ## Live state (verified 2026-12-13)
 
-- Prod: `rock@192.168.1.3`, `/home/rock/Yuzu-radio`, `revamp-prod @ ce002e2`, container healthy
+- Prod: `rock@192.168.1.3`, `/home/rock/Yuzu-radio`, `revamp-prod @ e3bf62b`, container healthy
+  (image id 5373c2d9d989 == freshly built tag; 15 cogs loaded, 26 commands synced)
 - 15 cogs, 26 slash commands
 - Stations: 651 from PocketBase, curated to best-20 per country
 - Health cache: 651 known / 612 alive / 39 dead (dead ones are skipped and never used as failover)

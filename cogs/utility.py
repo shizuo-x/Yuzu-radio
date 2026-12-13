@@ -478,6 +478,7 @@ class Utility(commands.Cog):
                 f"**`/convert <link> <name>`**\n› Create a server emoji from a GIF or image link.\n\n"
                 f"**`/ping`**\n› Check my connection speed."), inline=False)
             embed.add_field(name="⚙️ Admin", value=(
+                f"**`/setup`**\n› Post a **shared control panel** (play/pause, next, volume buttons) that anyone in the server can use.\n\n"
                 f"**`/setprefix <prefix>`** / `{prefix}setprefix`\n› Change my command prefix for this server."), inline=False)
 
         embed.set_footer(text=f"Page {page_num + 1}/{total_pages} • Use the buttons to navigate.")

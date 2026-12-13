@@ -51,13 +51,13 @@ if ($SkipGate) {
     Write-Host "skipped (-SkipGate)" -ForegroundColor Yellow
 } else {
     $failed = $false
-    foreach ($t in "test_stations.py", "test_playback_state.py", "test_ai_tool_loop.py", "test_station_browser.py", "test_player_extras.py") {
+    foreach ($t in "test_stations.py", "test_playback_state.py", "test_ai_tool_loop.py", "test_station_browser.py", "test_player_extras.py", "test_youtube.py", "test_ytcache.py", "test_panel.py") {
         python "tests\$t" | Out-Null
         if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  $t" -ForegroundColor Red; $failed = $true }
         else                     { Write-Host "ok    $t" -ForegroundColor Green }
     }
     if ($failed) { Write-Host "`nGate red - nothing was pushed." -ForegroundColor Red; exit 1 }
-    python -m py_compile core/stations.py cogs/playback.py cogs/utility.py cogs/ai_assistant.py config.py
+    python -m py_compile core/stations.py cogs/playback.py cogs/utility.py cogs/panel.py cogs/ai_assistant.py config.py
     if ($LASTEXITCODE -ne 0) { Write-Host "py_compile FAILED" -ForegroundColor Red; exit 1 }
 }
 

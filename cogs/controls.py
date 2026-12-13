@@ -94,6 +94,13 @@ class Controls(commands.Cog):
         else:
             await ctx.send(f"🔊 Volume saved as **{level}%** — it applies from the next track.")
 
+        panel = self.bot.get_cog('Panel')  # keep the shared /setup panel truthful
+        if panel is not None:
+            try:
+                await panel.refresh(ctx.guild.id)
+            except Exception as e:
+                logger.warning(f"[{ctx.guild.id}] Panel refresh after /volume failed: {e}")
+
     @commands.hybrid_command(name="pause", description="Pauses the current stream.")
     async def pause(self, ctx: commands.Context):
         if not ctx.guild:

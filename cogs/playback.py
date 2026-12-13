@@ -126,12 +126,23 @@ class Playback(commands.Cog):
             except discord.Forbidden: logger.warning(f"[{guild_id}] No permission to delete message {message_id}.")
             except Exception as e: logger.error(f"[{guild_id}] Error deleting message {message_id}: {e}", exc_info=True)
 
+    async def _refresh_panel(self, guild_id: int):
+        """Keeps the shared /setup panel in sync; a panel fault never affects audio."""
+        panel = self.bot.get_cog('Panel')
+        if panel is None:
+            return
+        try:
+            await panel.refresh(guild_id)
+        except Exception as e:
+            logger.warning(f"[{guild_id}] Panel refresh failed: {e}")
+
     async def send_or_edit_now_playing_embed(self, guild_id: int, force_new: bool = False):
         """Creates/sends or edits the 'Now Playing' embed."""
         state = self.bot.guild_states.get(guild_id)
         if not state or not state.get('should_play'):
             logger.debug(f"[{guild_id}] Send/Edit embed skipped: should_play=False.")
             await self.cleanup_now_playing_message(guild_id)
+            await self._refresh_panel(guild_id)
             return
 
         guild = self.bot.get_guild(guild_id)
@@ -189,6 +200,7 @@ class Playback(commands.Cog):
                 message = await channel.fetch_message(message_id)
                 await message.edit(embed=embed)
                 logger.debug(f"[{guild_id}] Edited embed {message_id}.")
+                await self._refresh_panel(guild_id)
                 return # Edit successful
             except discord.NotFound: logger.info(f"[{guild_id}] Message {message_id} not found, sending new."); message_id = None; state['now_playing_message_id'] = None
             except discord.Forbidden: logger.warning(f"[{guild_id}] No permission edit message {message_id}."); # Try sending new below
@@ -208,6 +220,7 @@ class Playback(commands.Cog):
                         except Exception: pass  # votes are optional decoration
             except discord.Forbidden: logger.warning(f"[{guild_id}] No permission send embed/add reaction in {channel.id}."); state['now_playing_message_id'] = None
             except Exception as e: logger.error(f"[{guild_id}] Error sending new embed: {e}", exc_info=True); state['now_playing_message_id'] = None
+        await self._refresh_panel(guild_id)
 
 
     async def _notify_playback_failure(self, guild_id: int, message: str):
@@ -921,6 +934,7 @@ class Playback(commands.Cog):
             logger.info(f"[{guild_id}] Stop command: should_play=False.")
             self.bot.save_state()
             await self.cleanup_now_playing_message(guild_id) # Explicit cleanup, not via the after-callback (I2)
+            await self._refresh_panel(guild_id)
 
         if vc and vc.is_connected():
             if vc.is_playing() or vc.is_paused():
@@ -952,6 +966,7 @@ class Playback(commands.Cog):
             self._cancel_sleep_task(guild_id)
             logger.info(f"[{guild_id}] Leave command: should_play=False."); self.bot.save_state()
             await self.cleanup_now_playing_message(guild_id) # Explicit cleanup
+            await self._refresh_panel(guild_id)
 
         if vc and vc.is_connected():
             channel_name = vc.channel.name

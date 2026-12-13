@@ -34,7 +34,7 @@ pre-revamp parachute, not the previous revamp commit.
 ## Live state (verified 2026-12-13)
 
 - Prod: `rock@192.168.1.3`, `/home/rock/Yuzu-radio`, `revamp-prod @ ce002e2`, container healthy
-- 14 cogs, 25 slash commands
+- 15 cogs, 26 slash commands
 - Stations: 651 from PocketBase, curated to best-20 per country
 - Health cache: 651 known / 612 alive / 39 dead (dead ones are skipped and never used as failover)
 - `/yt` cache: `/mnt/hdd1/yuzu-ytcache` (1.8 TB HDD, 10 GiB cap) — LRU + 30-day expiry
@@ -49,6 +49,7 @@ pre-revamp parachute, not the previous revamp commit.
 | `cogs/padoru.py` | `/padoru` — looping local mp3 (`local_loop=True`) |
 | `cogs/youtube.py` + `core/ytcache.py` | `/yt` download-to-mp3, playlist prefetch, LRU cache |
 | `cogs/utility.py` | `/list` browser + search modal, `/help`, `/ping` |
+| `cogs/panel.py` | `/setup` — persistent, members-only-gated-nowhere control panel (`data/panels.json`) |
 | `cogs/diagnostics.py` | `/stats` (owner only) |
 | `cogs/ai_assistant.py` + `core/prefs.py` | AI with per-user taste memory |
 | `core/station_health.py` | dead-link cache (`data/station_health.json`) |
@@ -61,6 +62,9 @@ pre-revamp parachute, not the previous revamp commit.
 - **`yt-dlp[default]` + deno** in the image — YouTube needs both the runtime and the
   EJS challenge-solver scripts; without them extraction silently loses formats.
 - **`config.BOT_OWNER_ID = 278205208797118464`** — owner mode is a literal, `bot.is_owner()` is a secondary OR.
+- **`cogs/panel.py` persistent view** — `/setup` buttons only survive a redeploy because `setup()`
+  calls `bot.add_view(cog.view)` and every button carries a stable `CUSTOM_IDS` value. Never rename
+  a custom_id or move the view registration; both silently kill panels already posted in Discord.
 - Server branches: `revamp-prod` = deploy target (checked out), `main` = rollback parachute.
 
 ## Open items
@@ -82,6 +86,7 @@ python tests/test_station_browser.py  # 29
 python tests/test_player_extras.py    # 59
 python tests/test_youtube.py          # 37
 python tests/test_ytcache.py          # 28
+python tests/test_panel.py            # 40
 ```
 
-225 total. Any failure blocks a deploy (the script gates on it).
+265 total. Any failure blocks a deploy (the script gates on it).

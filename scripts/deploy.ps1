@@ -80,9 +80,29 @@ if ($SkipBuild) {
 }
 
 Write-Host "`n== 3/4 REBUILD + RESTART on server ==" -ForegroundColor Cyan
-ssh -o BatchMode=yes $Server "cd $ServerRepo && docker compose up -d --build 2>&1 | tail -5 && sleep 20"
+# Build and recreate as TWO steps on purpose: `up -d --build` plans the run with the
+# image id that exists BEFORE the build, so it regularly builds a new image and then
+# leaves the stale container "Running" (silent no-op deploy). Build first, then
+# `up -d` sees the new image id and actually recreates.
+ssh -o BatchMode=yes $Server "cd $ServerRepo && docker compose build 2>&1 | tail -3"
+if ($LASTEXITCODE -ne 0) { Write-Host "build failed." -ForegroundColor Red; exit 1 }
 
-Write-Host "`n== 4/4 VERIFY (live boot logs) ==" -ForegroundColor Cyan
+ssh -o BatchMode=yes $Server "cd $ServerRepo && docker compose up -d 2>&1 | tail -3"
+if ($LASTEXITCODE -ne 0) { Write-Host "compose up failed." -ForegroundColor Red; exit 1 }
+Start-Sleep -Seconds 20
+
+Write-Host "`n== 4/4 VERIFY (image + live boot logs) ==" -ForegroundColor Cyan
+
+# Prove the RUNNING container is the image we just built, not a stale one.
+$builtId = (ssh -o BatchMode=yes $Server "docker images yuzu-radio-yuzu --format '{{.ID}}'").Trim()
+$runId   = (ssh -o BatchMode=yes $Server "docker inspect yuzu-discord-bot --format '{{.Image}}'").Trim()
+Write-Host "built image : $builtId"
+Write-Host "running     : $runId"
+if (-not $builtId -or $runId -notlike "*$builtId*") {
+    Write-Host "STALE CONTAINER: the running container is not the freshly built image." -ForegroundColor Red
+    exit 1
+}
+
 $verify = ssh -o BatchMode=yes $Server "cd $ServerRepo && docker ps --filter name=yuzu-discord-bot --format '{{.Status}}' && docker logs --since 3m yuzu-discord-bot 2>&1 | grep -E 'PocketBase|Loaded [0-9]+ cogs|Logged in|Synced|ERROR|Traceback' | tail -10"
 $verify
 

@@ -6,8 +6,8 @@ anything; it is the fastest path to correct context.
 ## Repo & branches
 
 - Local repo: `E:/playground/hermes/projects/yuzu-radio` (renamed from `gemini/for_git` on 2026-12-13)
-- Branch: **`main`** (local and GitHub `shizuo-x/Yuzu-radio`) plus **`feature/ui-revamp`**
-  (design-system + rendered cards work, not yet deployed)
+- Branch: **`main`** (local = GitHub = prod). `feature/ui-revamp` was merged in `25e0315`
+  (design system + rendered cards) and can be deleted once you stop needing it.
 - Pre-rebase lineage archived at `E:/playground/hermes/projects/revamp-orphan-backup.bundle`
 
 ## Deploy
@@ -34,8 +34,8 @@ pre-revamp parachute, not the previous revamp commit.
 
 ## Live state (verified 2026-12-13)
 
-- Prod: `rock@192.168.1.3`, `/home/rock/Yuzu-radio`, `revamp-prod @ 9ad8aee`, container healthy
-  (running image 5373c2d9d989 was built from `e3bf62b`; 15 cogs, 26 commands)
+- Prod: `rock@192.168.1.3`, `/home/rock/Yuzu-radio`, `revamp-prod @ 25e0315`, container healthy
+  (image `b6440b8b1edd` built from `25e0315`; 15 cogs, 26 commands). UI revamp is live.
 - 15 cogs, 26 slash commands
 - Stations: 651 from PocketBase, curated to best-20 per country
 - Health cache: 651 known / 612 alive / 39 dead (dead ones are skipped and never used as failover)

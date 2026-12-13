@@ -18,18 +18,33 @@
   .\scripts\deploy.ps1 -SkipGate       # push + rebuild, skip tests (emergencies)
 #>
 param(
-    [string]$Branch       = "feature/yuzu-revamp",
+    [string]$Branch       = "main",
     [string]$DeployBranch = "revamp-prod",
     [string]$Server       = "rock@192.168.1.3",
     [string]$ServerRepo   = "/home/rock/Yuzu-radio",
     [switch]$SkipGate,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$AllowDirty
 )
 
 $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent $PSScriptRoot   # repo root = parent of scripts/
 Set-Location $Repo
 $PushUrl = "ssh://$Server$ServerRepo"
+
+# --- 0/4 DIRTY TREE GUARD -------------------------------------------------
+# Deploys copy COMMITS. Uncommitted edits are silently left behind, which is
+# exactly how the confessions rework sat on disk for weeks while prod kept the
+# old behaviour. Refuse to deploy a dirty tree unless explicitly allowed.
+if (-not $AllowDirty) {
+    $dirty = @(git status --porcelain)
+    if ($dirty.Count -gt 0) {
+        Write-Host "REFUSING: working tree is not clean - these edits would NOT deploy:" -ForegroundColor Red
+        $dirty | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+        Write-Host "`nCommit them first, or pass -AllowDirty to deploy commits only." -ForegroundColor Yellow
+        exit 1
+    }
+}
 
 Write-Host "== 1/4 GATE ==" -ForegroundColor Cyan
 if ($SkipGate) {
@@ -49,6 +64,15 @@ if ($SkipGate) {
 Write-Host "`n== 2/4 PUSH (local $Branch -> $DeployBranch on server) ==" -ForegroundColor Cyan
 git push $PushUrl "${Branch}:refs/heads/$DeployBranch"
 if ($LASTEXITCODE -ne 0) { Write-Host "push failed." -ForegroundColor Red; exit 1 }
+
+# Prove the server actually received this commit (never assume a push landed).
+$localSha = (git rev-parse HEAD).Trim()
+$remoteSha = ((git ls-remote $PushUrl "refs/heads/$DeployBranch") -split "\s+")[0]
+if ($remoteSha -ne $localSha) {
+    Write-Host "MISMATCH: HEAD is $localSha but the server has $remoteSha" -ForegroundColor Red
+    exit 1
+}
+Write-Host "server has $($localSha.Substring(0,7)) (matches HEAD)" -ForegroundColor Green
 
 if ($SkipBuild) {
     Write-Host "`nPushed. -SkipBuild given: container NOT restarted." -ForegroundColor Yellow

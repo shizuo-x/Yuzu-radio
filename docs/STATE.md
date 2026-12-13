@@ -1,0 +1,87 @@
+# Yuzu radio bot — state snapshot (2026-12-13)
+
+Single-document handoff. If you are a new agent session, read this before touching
+anything; it is the fastest path to correct context.
+
+## Repo & branches
+
+- Local repo: `E:/playground/hermes/projects/yuzu-radio` (renamed from `gemini/for_git` on 2026-12-13)
+- Branch: **`main` only** (local and GitHub `shizuo-x/Yuzu-radio`)
+- Pre-rebase lineage archived at `E:/playground/hermes/projects/revamp-orphan-backup.bundle`
+
+## Deploy
+
+```powershell
+cd E:\playground\hermes\projects\yuzu-radio
+.\scripts\deploy.ps1
+```
+
+Gate (225 checks) -> push `main` -> server branch `revamp-prod` -> `docker compose build`
+-> `docker compose up -d` -> assert running image id == built tag.
+
+Guards that must stay in the script:
+
+1. refuses a dirty tree (`-AllowDirty` to override) — uncommitted work never deploys
+2. verifies the server received the exact commit (`git ls-remote` vs HEAD)
+3. builds and recreates in **two** steps (`up -d --build` plans with the pre-build image id
+   and silently leaves the stale container running)
+4. asserts the running container image id matches the freshly built tag
+
+Rollback: `ssh rock@192.168.1.3 "cd /home/rock/Yuzu-radio && git checkout <prev-sha> && docker compose build && docker compose up -d"`.
+Do **not** roll back with `git checkout main` on the server: `main@25a0940` is the
+pre-revamp parachute, not the previous revamp commit.
+
+## Live state (verified 2026-12-13)
+
+- Prod: `rock@192.168.1.3`, `/home/rock/Yuzu-radio`, `revamp-prod @ ce002e2`, container healthy
+- 14 cogs, 25 slash commands
+- Stations: 651 from PocketBase, curated to best-20 per country
+- Health cache: 651 known / 612 alive / 39 dead (dead ones are skipped and never used as failover)
+- `/yt` cache: `/mnt/hdd1/yuzu-ytcache` (1.8 TB HDD, 10 GiB cap) — LRU + 30-day expiry
+
+## Where the code lives
+
+| Path | Responsibility |
+|---|---|
+| `cogs/playback.py` | voice state machine, probe, watchdog, health loop, failover, `/play` autocomplete, now-playing embed |
+| `cogs/controls.py` | `/volume` `/pause` `/resume` `/sleep` |
+| `cogs/favorites.py` | `/fav` `/unfav` `/favs` (stdlib sqlite3 via to_thread) |
+| `cogs/padoru.py` | `/padoru` — looping local mp3 (`local_loop=True`) |
+| `cogs/youtube.py` + `core/ytcache.py` | `/yt` download-to-mp3, playlist prefetch, LRU cache |
+| `cogs/utility.py` | `/list` browser + search modal, `/help`, `/ping` |
+| `cogs/diagnostics.py` | `/stats` (owner only) |
+| `cogs/ai_assistant.py` + `core/prefs.py` | AI with per-user taste memory |
+| `core/station_health.py` | dead-link cache (`data/station_health.json`) |
+| `core/votes.py` | 👍/👎 on the now-playing embed |
+
+## Things that must not regress
+
+- **`davey>=0.1.6,<0.2`** — davey 0.2.0 breaks DAVE: the session never becomes ready,
+  frames go out unencrypted, Discord drops them. Symptom: bot "plays", total silence.
+- **`yt-dlp[default]` + deno** in the image — YouTube needs both the runtime and the
+  EJS challenge-solver scripts; without them extraction silently loses formats.
+- **`config.BOT_OWNER_ID = 278205208797118464`** — owner mode is a literal, `bot.is_owner()` is a secondary OR.
+- Server branches: `revamp-prod` = deploy target (checked out), `main` = rollback parachute.
+
+## Open items
+
+- PocketBase `stations` currently allows **unauthenticated create + update** (delete is
+  superuser-only). Should be closed to superuser-only; until then anyone can add rows.
+- `yuzubot.lol` is parked at the registrar (Spaceship NS) — the site is not public.
+- `/yt` googlevideo URLs are never persisted; a long pause may need a fresh `/yt`.
+- `LOG_LEVEL` env is supported (default INFO); `[voice-diag]` logs a transport snapshot
+  every 60 s while playing.
+
+## Tests
+
+```bash
+python tests/test_stations.py         # 30
+python tests/test_playback_state.py   # 16
+python tests/test_ai_tool_loop.py     # 26
+python tests/test_station_browser.py  # 29
+python tests/test_player_extras.py    # 59
+python tests/test_youtube.py          # 37
+python tests/test_ytcache.py          # 28
+```
+
+225 total. Any failure blocks a deploy (the script gates on it).

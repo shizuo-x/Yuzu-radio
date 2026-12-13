@@ -9,6 +9,7 @@ import asyncio
 
 import config
 from core.bot import RadioBot
+from core import ui
 
 logger = logging.getLogger('discord_bot.cogs.utility')
 
@@ -222,12 +223,9 @@ class StationBrowserView(discord.ui.View):
                 description='Choose a different filter.'[:100])]
         options = []
         for name, data in page_entries:
-            country = (data.get('country') or '').strip()
-            tags = ', '.join(str(t) for t in data.get('tags', [])[:3])
-            desc = ' · '.join(p for p in (country, tags) if p) or 'No metadata'
             options.append(discord.SelectOption(
-                label=name[:100],
-                description=desc[:100],
+                label=ui.station_option_label(name, data),
+                description=ui.station_option_desc(data),
                 value=(data.get('station_id') or name)[:100]))  # station_id value, name fallback
         return options
 
@@ -239,23 +237,29 @@ class StationBrowserView(discord.ui.View):
 
         lines = []
         for i, (name, data) in enumerate(page_entries, start=start + 1):
-            display = name[:LIST_NAME_DISPLAY_LIMIT]
-            country = (data.get('country') or '').strip()[:30]
-            lines.append(f"{i}. **{display}**" + (f" · {country}" if country else ""))
-        # ~25 lines * ~100 chars is well under the 4096-char description limit
-        description = ("Pick a station below to play it instantly.\n\n"
-                       + ("\n".join(lines) if lines else "*No stations in this scope.*"))
+            display = ui.escape_md(ui.truncate(ui.clean_text(name), LIST_NAME_DISPLAY_LIMIT))
+            country = (data.get('country') or '').strip()
+            badge = ui.flag(country) if country else ui.icon('globe')
+            tags = ui.chips(data.get('tags') or [], limit=2)
+            tail = f"  ·  {tags}" if tags else ''
+            featured = ' ' + ui.icon('sparkle') if data.get('is_featured') else ''
+            lines.append(f"`{i:02d}` {badge} **{display}**{featured}{tail}")
 
-        embed = discord.Embed(
-            title=f"📻 Radio Stations — {self.scope_labels.get(self.scope_key, 'All stations')}"
-                  + (f" · 🔎 {self.search_query}" if self.search_query else ""),
-            description=description, color=discord.Color.orange())
-        try:
-            embed.set_thumbnail(url=self.cog.bot.user.display_avatar.url)
-        except discord.HTTPException:
-            pass
-        end = start + len(page_entries)
-        embed.set_footer(text=f"Page {page + 1}/{total_pages} - {start + 1}-{end} of {total}")
+        scope = self.scope_labels.get(self.scope_key, 'All stations')
+        header = f"{ui.icon('globe')} **{ui.truncate(scope, 60)}** · {ui.compact(total)} stations"
+        if self.search_query:
+            header += f"   {ui.icon('search')} *{ui.truncate(self.search_query, 40)}*"
+        body = "\n".join(lines) if lines else "No stations in this scope."
+        description = f"{header}\n{ui.page_bar(page, total_pages)}\n\n{body}"
+
+        embed = ui.base_embed(
+            title=f"{ui.icon('radio')} Station Browser",
+            description=description,
+            colour_name='info',
+            thumbnail=getattr(getattr(self.cog.bot.user, 'display_avatar', None), 'url', None),
+            footer=(f"Page {page + 1}/{total_pages} · {start + 1}-{start + len(page_entries)} of {total}"
+                    f" · pick a station below to play it"
+                    + (" · ✨ = featured" if any(d.get('is_featured') for _, d in page_entries) else "")))
         return embed
 
     def _render(self) -> discord.Embed:
@@ -404,11 +408,9 @@ class Utility(commands.Cog):
 
     def get_help_page_content(self, page_num: int, total_pages: int, prefix: str) -> discord.Embed:
         """Creates the rich embed for a specific help page with detailed descriptions."""
-        embed = discord.Embed(color=config.DEFAULT_EMBED_COLOR)
-        try:
-            embed.set_thumbnail(url=self.bot.user.display_avatar.url)
-        except discord.HTTPException:
-            pass
+        embed = ui.base_embed(footer=f"{self.bot.user.name if self.bot.user else 'Yuzu'} · /help",
+                              thumbnail=getattr(getattr(self.bot.user, 'display_avatar', None), 'url', None),
+                              timestamp=False)
 
         # Determine the bot's name to use in examples
         bot_name = self.bot.user.name if self.bot.user else "Yuzu"
@@ -416,8 +418,10 @@ class Utility(commands.Cog):
         # Page 1: Introduction & Radio
         if page_num == 0:
             embed.title = f"🎧 {bot_name} Help: Radio & Playback"
-            embed.description = (f"Hi! I'm {bot_name}, your 24/7 radio companion.\n\n"
-                                 f"**Prefix:** `{prefix}` or use Slash Commands (`/`).")
+            embed.description = (f"# {ui.icon('headphones')} Hi, I'm {bot_name}\n"
+                                 f"Your 24/7 radio companion — 651 curated stations from 33 countries.\n\n"
+                                 f"{ui.icon('bolt')} **Prefix** `{prefix}`  ·  {ui.icon('search')} **Slash** `/`  ·  "
+                                 f"{ui.icon('chart')} **Quick start** `/list` → pick a station → it plays in your voice channel.")
             embed.add_field(name="📻 Radio Commands", value=(
                 f"**`/list`** / `{prefix}list`\n› **Browse & filter stations** by country or tag, press 🔎 **Search** to filter by text, then pick one to play.\n\n"
                 f"**`/play <query>`** / `{prefix}play <query>`\n› Play a station with **autocomplete** — start typing and pick from the list.\n› *Example:* `/play dzrh` or `/play jazz`\n› If a station is down, I automatically try the next best one from the same country.\n\n"
@@ -481,7 +485,11 @@ class Utility(commands.Cog):
                 f"**`/setup`**\n› Post a **shared control panel** (play/pause, next, volume buttons) that anyone in the server can use.\n\n"
                 f"**`/setprefix <prefix>`** / `{prefix}setprefix`\n› Change my command prefix for this server."), inline=False)
 
-        embed.set_footer(text=f"Page {page_num + 1}/{total_pages} • Use the buttons to navigate.")
+        styles = [('brand', 'radio'), ('ai', 'brain'), ('warning', 'alarm'),
+                  ('pink', 'letter'), ('info', 'gear')]
+        colour_name, glyph = styles[min(page_num, len(styles) - 1)]
+        embed.colour = ui.colour(colour_name)
+        embed.set_footer(text=f"{ui.page_bar(page_num, total_pages)} · Use the buttons to navigate · /help")
         return embed
 
     @commands.hybrid_command(name="help", description="Shows the bot's detailed, paginated help information.")

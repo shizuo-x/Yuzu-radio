@@ -6,7 +6,8 @@ anything; it is the fastest path to correct context.
 ## Repo & branches
 
 - Local repo: `E:/playground/hermes/projects/yuzu-radio` (renamed from `gemini/for_git` on 2026-12-13)
-- Branch: **`main` only** (local and GitHub `shizuo-x/Yuzu-radio`)
+- Branch: **`main`** (local and GitHub `shizuo-x/Yuzu-radio`) plus **`feature/ui-revamp`**
+  (design-system + rendered cards work, not yet deployed)
 - Pre-rebase lineage archived at `E:/playground/hermes/projects/revamp-orphan-backup.bundle`
 
 ## Deploy
@@ -33,8 +34,8 @@ pre-revamp parachute, not the previous revamp commit.
 
 ## Live state (verified 2026-12-13)
 
-- Prod: `rock@192.168.1.3`, `/home/rock/Yuzu-radio`, `revamp-prod @ e3bf62b`, container healthy
-  (image id 5373c2d9d989 == freshly built tag; 15 cogs loaded, 26 commands synced)
+- Prod: `rock@192.168.1.3`, `/home/rock/Yuzu-radio`, `revamp-prod @ 9ad8aee`, container healthy
+  (running image 5373c2d9d989 was built from `e3bf62b`; 15 cogs, 26 commands)
 - 15 cogs, 26 slash commands
 - Stations: 651 from PocketBase, curated to best-20 per country
 - Health cache: 651 known / 612 alive / 39 dead (dead ones are skipped and never used as failover)
@@ -55,6 +56,8 @@ pre-revamp parachute, not the previous revamp commit.
 | `cogs/ai_assistant.py` + `core/prefs.py` | AI with per-user taste memory |
 | `core/station_health.py` | dead-link cache (`data/station_health.json`) |
 | `core/votes.py` | 👍/👎 on the now-playing embed |
+| `core/ui.py` | design system: palette, icon set, country flags, bars, embed primitives, tag normalisation |
+| `core/cards.py` | Pillow-rendered PNG cards (now-playing artwork), returns None on any failure |
 
 ## Things that must not regress
 
@@ -67,6 +70,30 @@ pre-revamp parachute, not the previous revamp commit.
   calls `bot.add_view(cog.view)` and every button carries a stable `CUSTOM_IDS` value. Never rename
   a custom_id or move the view registration; both silently kill panels already posted in Discord.
 - Server branches: `revamp-prod` = deploy target (checked out), `main` = rollback parachute.
+
+## Visual language (branch `feature/ui-revamp`)
+
+- **Every embed is built through `core/ui.py`** — palette names (`brand`, `live`,
+  `paused`, `idle`, `info`, `warning`, `danger`, `gold`, `ai`, `pink`), `base_embed()`,
+  `add_field()` (caps enforced), `notice()`, `error_embed()`, `bar()`, `page_bar()`,
+  `health_bar()`, `country_badge()`, `chips()`. Default accent is yuzu amber `#FFB627`;
+  `config.DEFAULT_EMBED_COLOR` still exists for legacy call sites.
+- **Icons are emoji** (`ui.icon('play')`), never local images: they render on every
+  client, cost no assets and survive a CDN outage. Discord cannot show SVG.
+- **Flags come from the country label** (`ui.flag('The Republic Of Korea')` → 🇰🇷).
+  Country labels are normalised (NFKD accent folding, leading "the", formal UNESCO
+  names); unknown/International → 🌐. Add new countries to `_ISO` in `core/ui.py`.
+- **Tags are canonicalised** (`ui.canonical_tag`): `60's`/`60s`/`60er` collapse,
+  a bare `1980` becomes `1980s`. Use `ui.normalised_tags()`/`ui.chips()` so the card,
+  description and Tags field never disagree.
+- **Catalog text is escaped** before it reaches an embed: `ui.escape_md()` for text the
+  caller prefixes (list rows, bold names), `ui.escape_block()` for text that starts a
+  line (ICY metadata). `ui.clean_text()` collapses tabs (`87.8\tMix FM`).
+- **PNG cards** (`core/cards.py`) are attached to the Now Playing message on send. They
+  use DejaVu fonts (present in `python:3.11-slim`) and never draw emoji; every failure
+  path returns `None` so the text embed is the fallback. On the edit path the card is
+  re-attached only when the message has none (`attachments=[card]`, verified signature).
+- **Download progress is an embed**, edited in place (throttled ~2 s), with a real bar.
 
 ## Open items
 
@@ -88,6 +115,7 @@ python tests/test_player_extras.py    # 59
 python tests/test_youtube.py          # 37
 python tests/test_ytcache.py          # 28
 python tests/test_panel.py            # 40
+python tests/test_ui.py               # 85 (design system + card renderer)
 ```
 
-265 total. Any failure blocks a deploy (the script gates on it).
+350 total. Any failure blocks a deploy (the script gates on it).

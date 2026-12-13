@@ -11,6 +11,7 @@ from typing import Optional
 
 import config
 from core.bot import RadioBot
+from core import ui
 
 logger = logging.getLogger('discord_bot.cogs.confessions')
 
@@ -61,14 +62,19 @@ class ReplyModal(discord.ui.Modal, title="Send a Reply"):
         try: recipient = await interaction.client.fetch_user(recipient_id)
         except discord.NotFound: await interaction.followup.send("❌ Error: Could not find the other user.", ephemeral=True); return
         if recipient_is_confessor:
-            reply_embed = discord.Embed(title="💌 A Reply to Your Confession", color=discord.Color.green(), timestamp=datetime.datetime.now(datetime.timezone.utc))
-            reply_embed.add_field(name="Your Original Message:" if context_is_original else "Your Last Message:", value=_embed_quote(context_message), inline=False)
-            reply_embed.add_field(name="Their Reply:", value=_embed_quote(self.reply_text.value), inline=False)
+            reply_embed = ui.base_embed(title=f"{ui.icon('letter')} A Reply to Your Confession",
+                                        description=f"{ui.icon('sparkle')} Anonymous · delivered privately",
+                                        colour_name='pink', footer="Reply again, block, or leave it here")
+            ui.add_field(reply_embed, f"{ui.icon('letter')} Your Original Message" if context_is_original
+                         else f"{ui.icon('letter')} Your Last Message", _embed_quote(context_message), inline=False)
+            ui.add_field(reply_embed, f"{ui.icon('sparkle')} Their Reply", _embed_quote(self.reply_text.value), inline=False)
             view = ConfessionReplyView(self.confession_id)
         else:
-            reply_embed = discord.Embed(title="💌 Anonymous Conversation", color=discord.Color.green(), timestamp=datetime.datetime.now(datetime.timezone.utc))
-            if context_message: reply_embed.add_field(name="Your Last Message:", value=_embed_quote(context_message), inline=False)
-            reply_embed.add_field(name="Their Reply:", value=_embed_quote(self.reply_text.value), inline=False)
+            reply_embed = ui.base_embed(title=f"{ui.icon('letter')} Anonymous Conversation",
+                                        description=f"{ui.icon('sparkle')} Neither side sees a name",
+                                        colour_name='pink', footer="Reply, block, or leave it here")
+            if context_message: ui.add_field(reply_embed, f"{ui.icon('letter')} Your Last Message", _embed_quote(context_message), inline=False)
+            ui.add_field(reply_embed, f"{ui.icon('sparkle')} Their Reply", _embed_quote(self.reply_text.value), inline=False)
             view = ConfessionView(self.confession_id)
         try:
             await recipient.send(embed=reply_embed, view=view)
@@ -153,7 +159,9 @@ class ApprovalView(discord.ui.View):
             except discord.NotFound: confessor = None
             if accepted:
                 await db.execute("UPDATE confessions SET status = ? WHERE id = ?", ('sent', confession_data['id']))
-                embed = discord.Embed(title="💌 Anonymous Confession", description=f">>> {confession_data['message_content']}", color=discord.Color.pink(), timestamp=datetime.datetime.fromisoformat(confession_data['timestamp']))
+                embed = ui.base_embed(title=f"{ui.icon('letter')} Anonymous Confession",
+                                      description=f">>> {_embed_quote(confession_data['message_content'], 1800)}",
+                                      colour_name='pink', footer="Reply, block or ignore — your choice")
                 await interaction.user.send(embed=embed, view=ConfessionView(confession_data['id']))
                 if confessor:
                     try: await confessor.send(f"✅ Your confession to **{interaction.user}** was delivered!")
@@ -269,15 +277,25 @@ class Confessions(commands.Cog):
                 await interaction.followup.send("This user is not accepting confessions.", ephemeral=True)
             elif target_settings and target_settings['can_receive']:
                 try:
-                    embed = discord.Embed(title="💌 Anonymous Confession", description=f">>> {message}", color=discord.Color.pink(), timestamp=timestamp)
+                    embed = ui.base_embed(title=f"{ui.icon('letter')} Anonymous Confession",
+                                          description=f">>> {_embed_quote(message, 1800)}",
+                                          colour_name='pink', footer="Reply, block or ignore — your choice")
                     await target.send(embed=embed, view=ConfessionView(confession_id))
                     await db.execute("UPDATE confessions SET status = ? WHERE id = ?", ('sent', confession_id))
                     await interaction.followup.send("✅ Your confession has been sent!", ephemeral=True)
                 except discord.Forbidden: await interaction.followup.send("This user isn't accepting confessions (DMs may be closed).", ephemeral=True)
             else: # First Time
                 try:
-                    embed = discord.Embed(title="💌 New Confession Request", description="Someone wants to send you an anonymous confession!\n\n**Do you want to receive it?**\nAccepting will show you this one message and allow future confessions.", color=discord.Color.blurple())
-                    embed.add_field(name="How does this work?", value="- **Anonymous:** You won't know who sent it.\n- **Reply:** You can reply and continue the conversation.\n- **Block:** You can block any sender.\n- **Control:** Use `/confessions deactivate`.", inline=False)
+                    embed = ui.base_embed(
+                        title=f"{ui.icon('letter')} New Confession Request",
+                        description=("Someone wants to send you an anonymous confession.\n\n"
+                                     "**Accept** shows you this one message and allows future confessions.\n"
+                                     "**Decline** turns them away — the sender is never told who you are."),
+                        colour_name='pink', footer="You stay in control · /confessions deactivate any time")
+                    ui.add_field(embed, f"{ui.icon('shield')} How it works",
+                                 f"{ui.icon('dot')} **Anonymous** — you never see the sender\n"
+                                 f"{ui.icon('dot')} **Reply** — keep the conversation going\n"
+                                 f"{ui.icon('dot')} **Block** — stop one sender for good", inline=False)
                     view = ApprovalView(self.bot); message = await target.send(embed=embed, view=view); view.message = message
                     await interaction.followup.send("The user must approve confessions first. A request has been sent.", ephemeral=True)
                 except discord.Forbidden:

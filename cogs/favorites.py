@@ -17,6 +17,7 @@ from discord.ext import commands
 
 import config
 from core.bot import RadioBot
+from core import ui
 
 logger = logging.getLogger('discord_bot.cogs.favorites')
 
@@ -156,14 +157,37 @@ class Favorites(commands.Cog):
 
         rows = await asyncio.to_thread(_list, str(ctx.author.id))
         if not rows:
-            await ctx.send("You haven't saved any favourites yet — try `/fav` while something plays.")
+            embed = ui.notice("No favourites yet",
+                              f"Play something you like, then run `/fav` to pin it here.\n"
+                              f"{ui.icon('star')} Your list is private and click-to-play.",
+                              kind='gold')
+            await ctx.send(embed=embed)
             return
 
-        lines = [f"`{i+1}.` **{name}**" for i, (name, _sid) in enumerate(rows[:25])]
-        embed = discord.Embed(title="⭐ Your favourites", description="\n".join(lines),
-                              color=discord.Color.gold())
+        lines = []
+        for i, (name, sid) in enumerate(rows[:25], start=1):
+            resolved_name, data = self._resolve(sid or name) if sid else (name, self.bot_station(name))
+            data = data or {}
+            country = (data.get('country') or '').strip()
+            badge = ui.flag(country) if country else ui.icon('dot')
+            tags = ui.chips(data.get('tags') or [], limit=2)
+            tail = f"  ·  {tags}" if tags else ''
+            lines.append(f"`{i:02d}` {badge} **{ui.truncate(name, 60)}**{tail}")
+
+        embed = ui.base_embed(
+            title=f"{ui.icon('star')} Your Favourites",
+            description=(f"**{len(rows)}** station(s) saved\n\n" + "\n".join(lines)),
+            colour_name='gold',
+            footer="Pick one from the menu below · /fav saves the current station")
         view = FavoritesView(self, rows, ctx.author.id)
         await ctx.send(embed=embed, view=view)
+
+    def bot_station(self, name: str):
+        """Station record for a favourite name, or {} when it vanished."""
+        try:
+            return self.bot.station_manager.get_station(name) or {}
+        except Exception:
+            return {}
 
 
 class FavoritesView(discord.ui.View):
@@ -175,7 +199,8 @@ class FavoritesView(discord.ui.View):
         self.author_id = author_id
         options = []
         for name, sid in rows[:25]:
-            options.append(discord.SelectOption(label=name[:100], value=(sid or name)[:100]))
+            label = ui.station_option_label(name, {})
+            options.append(discord.SelectOption(label=label, value=(sid or name)[:100]))
         select = discord.ui.Select(placeholder="Play a favourite…", options=options)
         select.callback = self._on_select
         self.add_item(select)

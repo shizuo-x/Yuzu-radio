@@ -14,6 +14,7 @@ import discord
 from discord.ext import commands
 
 from core import ytcache
+from core import ui
 from core.bot import RadioBot
 from core.youtube import YouTubeError, probe_target
 
@@ -51,15 +52,30 @@ class YouTube(commands.Cog):
         channel = guild.get_channel(channel_id)
         return channel if isinstance(channel, discord.TextChannel) else None
 
+    def _progress_embed(self, entry: dict, index: int, total: int, pct: float,
+                        *, done: bool = False, note: str = '') -> discord.Embed:
+        """The live download card: stage, bar and where the track sits in the queue."""
+        title = ui.truncate(entry.get('title') or 'YouTube audio', 90)
+        idx = f"track {index}/{total}" if total > 1 else "single track"
+        if done:
+            return ui.notice("Ready to play", f"**{title}**\n{ui.icon('disc')} {idx} · {note or 'cached on disk'}",
+                             kind='live', footer="Local playback — no buffering, no expiry")
+        return ui.base_embed(
+            title=f"{ui.icon('download')} Preparing audio",
+            description=(f"**{title}**\n{ui.icon('clock')} {idx}\n\n"
+                         f"{ui.bar(pct, 16)} `{ui.pct_label(pct)}`"),
+            colour_name='info',
+            thumbnail=f"https://i.ytimg.com/vi/{entry.get('id')}/hqdefault.jpg" if entry.get('id') else None,
+            footer="yt-dlp → mp3 · first play downloads, replays are instant")
+
     async def _download_entry(self, channel, entry: dict, index: int, total: int,
                               final_label: str = "ready") -> str:
         """Downloads one entry, editing a progress message while it runs."""
-        label = f"{index}/{total} · {entry['title'][:60]}"
         box = {'pct': 0.0}
         message = None
         if channel is not None:
             try:
-                message = await channel.send(f"⬇️ Downloading {label} — 0%")
+                message = await channel.send(embed=self._progress_embed(entry, index, total, 0.0))
             except discord.HTTPException:
                 message = None
 
@@ -68,15 +84,15 @@ class YouTube(commands.Cog):
         async def reporter():
             last = None
             while not stop.is_set():
-                text = f"⬇️ Downloading {label} — {box['pct']:.0f}%"
-                if text != last and message is not None:
+                embed = self._progress_embed(entry, index, total, box['pct'])
+                if embed.description != last and message is not None:
                     try:
-                        await message.edit(content=text)
+                        await message.edit(embed=embed)
                     except discord.HTTPException:
                         pass
-                    last = text
+                    last = embed.description
                 try:
-                    await asyncio.wait_for(stop.wait(), timeout=2.5)
+                    await asyncio.wait_for(stop.wait(), timeout=2.0)
                 except asyncio.TimeoutError:
                     pass
 
@@ -91,7 +107,8 @@ class YouTube(commands.Cog):
 
         if message is not None:
             try:
-                await message.edit(content=f"✅ {label} — {final_label}")
+                await message.edit(embed=self._progress_embed(entry, index, total, 100.0,
+                                                              done=True, note=final_label))
             except discord.HTTPException:
                 pass
         return path
@@ -149,11 +166,12 @@ class YouTube(commands.Cog):
         try:
             info = await asyncio.to_thread(probe_target, target, MAX_PLAYLIST)
         except YouTubeError as e:
-            await ctx.send(f"❌ {e}")
+            await ctx.send(embed=ui.error_embed("YouTube couldn't read that", str(e)))
             return
         except Exception:
             logger.exception("Unexpected YouTube probe failure")
-            await ctx.send("❌ Something went wrong while talking to YouTube.")
+            await ctx.send(embed=ui.error_embed("YouTube is unreachable", "Something went wrong while resolving that link.",
+                                                hint="Try again in a moment, or use /play for radio."))
             return
 
         entries = info['entries']
@@ -164,7 +182,7 @@ class YouTube(commands.Cog):
         try:
             path = await self._download_entry(ctx.channel, first, 1, total)
         except RuntimeError as e:
-            await ctx.send(f"❌ {e}")
+            await ctx.send(embed=ui.error_embed("Download failed", str(e)))
             return
 
         # 3) play from disk: no network, no probe, no start-timeout
@@ -189,14 +207,23 @@ class YouTube(commands.Cog):
             return
 
         # 4) announce, then fetch the rest in the background
+        first_entry = entries[0]
+        embed = ui.base_embed(
+            title=f"{ui.icon('play')} Now playing from YouTube",
+            description=f"**{ui.truncate(first_entry['title'], 90)}**",
+            colour_name='live',
+            thumbnail=f"https://i.ytimg.com/vi/{first_entry.get('id')}/hqdefault.jpg" if first_entry.get('id') else None,
+            footer="/stop ends it · /yt adds another · replays load from cache")
         if info['kind'] == 'playlist':
-            headline = (f"▶️ **{info['title'][:80]}**\n"
-                        f"-# track 1/{total}: {first['title'][:70]}")
-        else:
-            headline = f"▶️ **{first['title'][:90]}**"
+            ui.add_field(embed, f"{ui.icon('list')} Playlist", ui.truncate(info['title'], 90), inline=False)
+        duration = first_entry.get('duration')
+        if duration:
+            ui.add_field(embed, f"{ui.icon('clock')} Length", ui.duration(duration), inline=True)
+        if first_entry.get('uploader'):
+            ui.add_field(embed, f"{ui.icon('mic')} Channel", ui.truncate(first_entry['uploader'], 60), inline=True)
         if total > 1:
-            headline += f"\n-# {total - 1} more queued · downloading to cache"
-        await ctx.send(headline)
+            ui.add_field(embed, f"{ui.icon('download')} Queue", f"**{total - 1}** more queued\ndownloading to cache", inline=True)
+        await ctx.send(embed=embed)
 
         if total > 1:
             self._start_prefetch(guild_id, entries[1:], session, ctx.channel)

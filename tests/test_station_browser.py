@@ -56,7 +56,10 @@ ok(len(scope_opts) >= 1 + 1 + 3, "All + Featured + 3 countries at minimum")
 st_opts = view.station_select.options
 expected_page0 = [n for n, _ in entries[:25]]
 ok(len(st_opts) == 25, f"station select holds 25 options ({len(st_opts)})")
-ok([o.label for o in st_opts] == [n[:100] for n in expected_page0], "page 0 = first 25 alphabetical entries")
+from core import ui as _ui  # noqa: E402 - labels are now flag-prefixed, one source of truth
+_data = dict(entries)
+ok([o.label for o in st_opts] == [_ui.station_option_label(n, _data.get(n, {})) for n in expected_page0],
+   "page 0 = first 25 alphabetical entries (flag-prefixed labels, same order)")
 ok(all(o.value.startswith("id-") for o in st_opts), "option values are station_ids")
 ok(all(len(o.label) <= 100 and len(o.description or "") <= 100 for o in st_opts),
    "station labels/descriptions within 100 chars")

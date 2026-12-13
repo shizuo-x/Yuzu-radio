@@ -123,11 +123,18 @@ class Favorites(commands.Cog):
         result = await asyncio.to_thread(_add, str(ctx.author.id), station_name, station_id)
 
         if result == "added":
-            await ctx.send(f"⭐ Saved **{station_name}** to your favourites.")
+            await ctx.send(embed=ui.notice("Saved to favourites",
+                                           f"{ui.icon('star')} **{ui.escape_md(ui.clean_text(station_name))}**\n"
+                                           f"Play it any time from `/favs`.",
+                                           kind='gold'))
         elif result == "exists":
-            await ctx.send(f"**{station_name}** is already in your favourites.")
+            await ctx.send(embed=ui.notice("Already saved",
+                                           f"**{ui.escape_md(ui.clean_text(station_name))}** is already in your list.",
+                                           kind='info'))
         else:
-            await ctx.send(f"Your favourites are full ({MAX_FAVS}). Remove one with `/unfav`.")
+            await ctx.send(embed=ui.notice("Favourites full",
+                                           f"You can keep **{MAX_FAVS}** stations. Free a slot with `/unfav`.",
+                                           kind='warning'))
 
     @commands.hybrid_command(name="unfav", description="Remove a station from your favourites.")
     @discord.app_commands.describe(station="Station name or ID. Omit to remove what's playing.")
@@ -145,9 +152,13 @@ class Favorites(commands.Cog):
         station_name = name or query
         removed = await asyncio.to_thread(_remove, str(ctx.author.id), station_name)
         if removed:
-            await ctx.send(f"Removed **{station_name}** from your favourites.")
+            await ctx.send(embed=ui.notice("Removed",
+                                           f"**{ui.escape_md(ui.clean_text(station_name))}** is out of your favourites.",
+                                           kind='live'))
         else:
-            await ctx.send(f"**{station_name}** isn't in your favourites.")
+            await ctx.send(embed=ui.notice("Not in favourites",
+                                           f"**{ui.escape_md(ui.clean_text(station_name))}** wasn't saved.",
+                                           kind='info'))
 
     @commands.hybrid_command(name="favs", description="List your favourite stations.")
     async def favs(self, ctx: commands.Context):

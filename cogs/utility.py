@@ -361,7 +361,12 @@ class Utility(commands.Cog):
 
     @commands.hybrid_command(name="ping", description="Checks the bot's latency.")
     async def ping(self, ctx: commands.Context):
-        await ctx.send(f"Pong! Latency: {self.bot.latency * 1000:.2f} ms", ephemeral=True)
+        raw = self.bot.latency
+        ms = 0.0 if raw != raw else raw * 1000
+        text, colour_name = ui.latency_grade(ms)
+        embed = ui.base_embed(title=f"{ui.icon('signal')} Pong", description=f"**{text}**",
+                              colour_name=colour_name, footer="gateway latency")
+        await ctx.send(embed=embed, ephemeral=True)
 
     # --- Shared play relay for the station browser ---
 

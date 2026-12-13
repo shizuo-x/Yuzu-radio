@@ -11,6 +11,7 @@ from typing import Optional
 
 import config
 from core.bot import RadioBot
+from core import ui
 
 logger = logging.getLogger('discord_bot.cogs.emoji_converter')
 
@@ -111,7 +112,9 @@ class EmojiConverter(commands.Cog):
         try:
             emoji = await ctx.guild.create_custom_emoji(name=name, image=original_bytes, reason=f"Emoji created by {ctx.author}")
             logger.info(f"[{ctx.guild.id}] Success! Direct upload worked.")
-            await ctx.send(f"Successfully created emoji (Discord handled processing): {emoji}")
+            await ctx.send(embed=ui.notice("Emoji created", f"{emoji} is live in this server.\n"
+                                                              f"{ui.icon('sparkle')} Discord accepted the original file.",
+                                           kind='live'))
             return # SUCCESS!
         except discord.HTTPException as e:
             # Check for the specific "too large" error.
@@ -139,7 +142,9 @@ class EmojiConverter(commands.Cog):
             try:
                 emoji = await ctx.guild.create_custom_emoji(name=name, image=quality_bytes, reason=f"Emoji created by {ctx.author} (quality resize)")
                 logger.info(f"[{ctx.guild.id}] Success! Quality resize upload worked.")
-                await ctx.send(f"Successfully created emoji (resized for quality): {emoji}")
+                await ctx.send(embed=ui.notice("Emoji created", f"{emoji} is live in this server.\n"
+                                                                  f"{ui.icon('gear')} Resized for maximum quality.",
+                                               kind='live'))
                 return # SUCCESS!
             except discord.HTTPException as e:
                 if "File cannot be larger than" in e.text or "request entity too large" in e.text:
@@ -162,16 +167,23 @@ class EmojiConverter(commands.Cog):
             try:
                 emoji = await ctx.guild.create_custom_emoji(name=name, image=optimized_bytes, reason=f"Emoji created by {ctx.author} (optimized resize)")
                 logger.info(f"[{ctx.guild.id}] Success! Optimized resize upload worked.")
-                await ctx.send(f"Successfully created emoji (resized for size): {emoji}")
+                await ctx.send(embed=ui.notice("Emoji created", f"{emoji} is live in this server.\n"
+                                                                  f"{ui.icon('gear')} Optimised to fit the size limit.",
+                                               kind='live'))
                 return # SUCCESS!
             except discord.HTTPException as e:
                  logger.error(f"[{ctx.guild.id}] Step 3 failed. All attempts exhausted. Final error: {e.status} - {e.text}")
-                 await ctx.send(f"❌ Failed to create emoji after optimization. The GIF is too complex to fit within Discord's {MAX_EMOJI_SIZE_KB} KB limit.", ephemeral=True)
+                 await ctx.send(embed=ui.error_embed("Emoji too large",
+                                                      f"Even optimised, this GIF exceeds Discord's {MAX_EMOJI_SIZE_KB} KB limit.",
+                                                      hint="Try a shorter clip or a smaller source image."),
+                                 ephemeral=True)
                  return
         
         # --- Cascade Step 4: Fail ---
         logger.error(f"[{ctx.guild.id}] All processing steps failed for emoji '{name}'. Final error from processing: {error_msg}")
-        await ctx.send(f"❌ Failed to create emoji. The GIF could not be processed or is too complex for Discord's limits.")
+        await ctx.send(embed=ui.error_embed("Couldn't build that emoji",
+                                            "The image could not be processed or is too complex for Discord.",
+                                            hint="PNGs and short GIFs work best."))
 
 async def setup(bot: RadioBot):
     try:

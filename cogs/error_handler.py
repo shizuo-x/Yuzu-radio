@@ -8,6 +8,7 @@ import logging
 # Import configuration and the main bot class type hint
 import config
 from core.bot import RadioBot # For type hinting
+from core import ui
 
 logger = logging.getLogger('discord_bot.cogs.error_handler')
 
@@ -30,15 +31,21 @@ class ErrorHandler(commands.Cog):
 
         # Handle missing arguments
         if isinstance(error, commands.MissingRequiredArgument):
-            await ctx.send(f"Missing argument: `{error.param.name}`. See `{config.COMMAND_PREFIX}help`.", delete_after=15)
+            await ctx.send(embed=ui.error_embed(
+                "Missing argument", f"`{error.param.name}` is required.",
+                hint=f"See `{config.COMMAND_PREFIX}help` or `/{ctx.command}` for the full usage."), delete_after=15)
         # Handle check failures (permissions, etc.)
         elif isinstance(error, commands.CheckFailure):
-            await ctx.send("You don't have permission or context to use this command.", delete_after=15)
+            await ctx.send(embed=ui.error_embed(
+                "Not allowed", "You don't have permission to use that here.",
+                hint="Ask a server admin if you think that's wrong."), delete_after=15)
         # Handle command invocation errors (errors inside the command code)
         elif isinstance(error, commands.CommandInvokeError):
             original = error.original
             logger.error(f"Error in prefix command '{ctx.command}': {original}", exc_info=original)
-            await ctx.send(f"An error occurred running `{ctx.command}`: ```py\n{original}\n```") # Show error to user
+            await ctx.send(embed=ui.error_embed(
+                "Something broke", f"`{ctx.command}` hit an internal error.",
+                hint="The details are in my logs — try again, or use `/help` to find another route."))
         # Log other errors
         else:
             logger.error(f"Unhandled prefix command error for '{ctx.command}': {error}", exc_info=error)
@@ -53,23 +60,25 @@ class ErrorHandler(commands.Cog):
         if isinstance(error, app_commands.CommandInvokeError):
             original_error = error.original
             logger.error(f"Error in slash command '{interaction.command.name if interaction.command else 'Unknown'}': {original_error}", exc_info=original_error)
-            error_message = f"An internal error occurred: ```py\n{original_error}\n```" # Show details
+            embed = ui.error_embed("Something broke", "That command hit an internal error.",
+                                   hint="Details are in my logs — try again in a moment.")
         elif isinstance(error, app_commands.CheckFailure):
             logger.warning(f"Check failed for slash command '{interaction.command.name}' by user {interaction.user}: {error}")
-            error_message = "You don't have the necessary permissions or context to use this command."
+            embed = ui.error_embed("Not allowed", "You don't have permission to use that here.",
+                                   hint="Ask a server admin if you think that's wrong.")
         elif isinstance(error, app_commands.CommandOnCooldown):
-             error_message = f"Command is on cooldown. Try again in {error.retry_after:.2f}s."
-        # Add more specific app_commands errors as needed
+            embed = ui.error_embed("Slow down", f"Try again in **{error.retry_after:.1f}s**.",
+                                   hint="Commands have a short cooldown to keep the bot snappy.")
         else:
             logger.error(f"Unhandled slash command error for '{interaction.command.name if interaction.command else 'Unknown'}': {error}", exc_info=error)
-            error_message = "An unexpected error occurred while processing the command."
+            embed = ui.error_embed("Unexpected error", "Something went wrong while processing that command.")
 
         # Try to respond ephemerally
         try:
             if not interaction.response.is_done():
-                await interaction.response.send_message(error_message, ephemeral=True)
+                await interaction.response.send_message(embed=embed, ephemeral=True)
             else:
-                await interaction.followup.send(error_message, ephemeral=True)
+                await interaction.followup.send(embed=embed, ephemeral=True)
         except discord.NotFound: logger.warning(f"[{interaction.guild_id}] Interaction expired before error could be sent.")
         except discord.Forbidden: logger.warning(f"[{interaction.guild_id}] Missing permissions to send error message.")
         except Exception as e: logger.error(f"[{interaction.guild_id}] Failed to send error message itself: {e}")

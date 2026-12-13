@@ -2,13 +2,26 @@
 """Owner-only diagnostics: /stats."""
 
 import logging
+import shutil
+import sys
 import time
 
 import discord
 from discord.ext import commands
 
 import config
+from core import ui
 from core.bot import RadioBot
+from core import votes
+
+
+def _davey_ok() -> bool:
+    """True when the DAVE/E2EE extension that keeps voice audible is installed."""
+    try:
+        import davey  # noqa: F401
+        return True
+    except Exception:
+        return False
 
 logger = logging.getLogger('discord_bot.cogs.diagnostics')
 
@@ -56,29 +69,45 @@ class Diagnostics(commands.Cog):
 
         cache_age = time.time() - (sm.last_fetch or 0) if getattr(sm, 'last_fetch', 0) else None
 
-        embed = discord.Embed(title="📊 Yuzu diagnostics", color=discord.Color.blurple())
-        embed.add_field(name="Uptime", value=f"{h}h {m}m {s}s", inline=True)
-        embed.add_field(name="Guilds", value=str(len(self.bot.guilds)), inline=True)
-        embed.add_field(name="Active players", value=f"{playing}/{len(states)}", inline=True)
+        raw_latency = self.bot.latency
+        latency_ms = 9999 if raw_latency != raw_latency else round(raw_latency * 1000)
+        grade_text, grade_colour = ui.latency_grade(latency_ms)
+        embed = ui.base_embed(
+            title=f"{ui.icon('chart')} Yuzu Diagnostics",
+            description=f"{ui.icon('satellite')} Live snapshot · **v{getattr(config, 'VERSION', '2.0')}** · {ui.icon('clock')} up {ui.duration(uptime)}",
+            colour_name=grade_colour,
+            thumbnail=getattr(getattr(self.bot.user, 'display_avatar', None), 'url', None),
+            footer=f"{ui.icon('shield')} Owner-only · gateway {discord.__version__}")
 
-        embed.add_field(name="Stations", value=str(len(sm.get_all_stations())), inline=True)
-        embed.add_field(name="Source", value=str(getattr(sm, 'source', '?')), inline=True)
-        embed.add_field(name="Endpoint",
-                        value=f"`{getattr(sm, 'last_pb_url', None) or 'local json'}`", inline=True)
+        ui.add_field(embed, f"{ui.icon('signal')} Latency", f"**{grade_text}**", inline=True)
+        ui.add_field(embed, f"{ui.icon('radio')} Active players",
+                     f"**{playing}** / {len(states)} guild(s)\n{len(self.bot.guilds)} server(s)", inline=True)
+        ui.add_field(embed, f"{ui.icon('database')} Catalog",
+                     f"**{ui.fmt_int(len(sm.get_all_stations()))}** stations\nsource `{getattr(sm, 'source', '?')}`", inline=True)
 
         if health is not None:
             hs = health.stats()
-            embed.add_field(name="Health cache",
-                            value=f"known {hs['known']} · alive {hs['alive']} · dead {hs['dead']}",
-                            inline=False)
-        if cache_age is not None:
-            embed.add_field(name="Cache age", value=f"{int(cache_age)}s", inline=True)
+            ui.add_field(embed, f"{ui.icon('health')} Station health", ui.health_bar(hs['alive'], hs['known']), inline=True)
+            ui.add_field(embed, f"{ui.icon('cross')} Dead links", f"**{hs['dead']}** blacklisted\nskipped by failover", inline=True)
+            if cache_age is not None:
+                ui.add_field(embed, f"{ui.icon('clock')} Health sweep",
+                             f"last probe **{ui.duration(cache_age)}** ago", inline=True)
+
+        ui.add_field(embed, f"{ui.icon('database')} PocketBase",
+                     f"`{ui.truncate(getattr(sm, 'last_pb_url', None) or 'local json', 80)}`", inline=False)
 
         try:
-            embed.add_field(name="Voice", value=f"{discord.__version__} (discord.py)", inline=True)
-            embed.add_field(name="Latency", value=f"{round(self.bot.latency * 1000)} ms", inline=True)
+            vote_totals = votes.totals()
+            top_rows = ", ".join(f"{ui.truncate(n, 24)} {s:+d}" for n, s in votes.top(3)) or "no votes yet"
+            ui.add_field(embed, f"{ui.icon('trophy')} Community votes",
+                         f"{ui.icon('up')} {vote_totals['up']} · {ui.icon('down')} {vote_totals['down']} · "
+                         f"{vote_totals['stations']} station(s)\n{top_rows}", inline=False)
         except Exception:
             pass
+
+        ui.add_field(embed, f"{ui.icon('gear')} Runtime",
+                     f"python {sys.version.split()[0]} · ffmpeg {'ok' if shutil.which('ffmpeg') else 'missing'}"
+                     f" · davey {'ok' if _davey_ok() else 'missing'}", inline=False)
 
         await ctx.send(embed=embed)
 

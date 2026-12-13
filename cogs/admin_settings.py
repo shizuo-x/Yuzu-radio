@@ -6,7 +6,8 @@ import logging
 
 # Import configuration and the main bot class type hint
 import config
-from core.bot import RadioBot # For type hinting
+from core.bot import RadioBot
+from core import ui # For type hinting
 
 logger = logging.getLogger('discord_bot.cogs.admin_settings')
 
@@ -36,7 +37,8 @@ class AdminSettings(commands.Cog):
             if guild_id_str in self.bot.guild_prefixes:
                 del self.bot.guild_prefixes[guild_id_str] # Remove custom prefix
                 self.bot.save_prefixes() # Save changes
-                await ctx.send(f"Prefix reset to default: `{config.COMMAND_PREFIX}`", ephemeral=True)
+                await ctx.send(embed=ui.notice("Prefix reset", f"Back to `{config.COMMAND_PREFIX}`", kind='info'),
+                               ephemeral=True)
                 logger.info(f"[{ctx.guild.id}] Prefix reset to default by {ctx.author}.")
             else:
                 await ctx.send(f"Prefix is already the default: `{config.COMMAND_PREFIX}`", ephemeral=True)
@@ -63,7 +65,11 @@ class AdminSettings(commands.Cog):
         self.bot.save_prefixes() # Persist the change
 
         logger.info(f"[{ctx.guild.id}] Prefix changed to '{cleaned_prefix}' by {ctx.author}.")
-        await ctx.send(f"Prefix for this server successfully changed to: `{cleaned_prefix}`", ephemeral=True)
+        await ctx.send(embed=ui.notice("Prefix updated",
+                                       f"Commands now start with `{cleaned_prefix}`\n"
+                                       f"Example: `{cleaned_prefix}play lofi`",
+                                       kind='live', footer="Slash commands are unaffected"),
+                       ephemeral=True)
 
 
     @setprefix.error

@@ -19,6 +19,7 @@ from core.bot import RadioBot # Used for type hinting self.bot
 from core.station_health import StationHealth, probe_url
 from core.prefs import record_play
 from core import votes as station_votes
+from core import ui, cards
 
 logger = logging.getLogger('discord_bot.cogs.playback')
 
@@ -136,6 +137,66 @@ class Playback(commands.Cog):
         except Exception as e:
             logger.warning(f"[{guild_id}] Panel refresh failed: {e}")
 
+    def _now_playing_artwork(self, guild_id: int, state: dict):
+        """Builds the now-playing embed plus its rendered card (card may be None)."""
+        stream_name = state.get('stream_name', 'Unknown Stream')
+        requester_id = state.get('requester_id')
+        requester_mention = f"<@{requester_id}>" if requester_id else "Nobody in particular"
+        metadata = state.get('current_metadata')
+        station = self.bot.station_manager.get_station(stream_name) or {}
+        is_local = bool(state.get('local_file'))
+
+        meta = ui.station_meta(station)
+        if is_local:
+            meta = f"{ui.icon('repeat')} local file · looping"
+
+        display_name = ui.escape_md(ui.truncate(ui.clean_text(stream_name), 200))
+        embed = ui.base_embed(
+            title=f"{ui.icon('headphones')} Now Playing",
+            description=(f"**{display_name}**" + (f"\n{meta}" if meta else "")),
+            colour_name='live',
+            thumbnail=station.get('image_url'),
+            footer=f"{getattr(self.bot.user, 'name', 'Yuzu')} Radio · /help · react {config.STOP_REACTION} to stop")
+
+        since = state.get('playing_since')
+        uptime = ui.uptime_since(since)
+        volume_pct = int(round(float(state.get('volume', DEFAULT_VOLUME)) * 100))
+
+        ui.add_field(embed, f"{ui.icon('signal')} Signal", "🟢 **LIVE**", inline=True)
+        ui.add_field(embed, f"{ui.icon('clock')} Uptime", f"**{uptime}**", inline=True)
+        ui.add_field(embed, f"{ui.icon('volume')} Volume",
+                     f"**{volume_pct}%** {ui.bar(volume_pct, 6)}", inline=True)
+
+        score = 0 if is_local else station_votes.score(stream_name)
+        vote_value = "—" if is_local else (f"{ui.icon('fire')} **{score:+d}**" if score else "no votes yet")
+        ui.add_field(embed, f"{ui.icon('fire')} Community", vote_value, inline=True)
+
+        if metadata:
+            ui.add_field(embed, f"{ui.icon('disc')} Current Track",
+                         ui.truncate(ui.escape_block(metadata), 400), inline=False)
+
+        country = (station.get('country') or '').strip()
+        ui.add_field(embed, f"{ui.icon('mic')} Requested by", requester_mention, inline=True)
+        if station.get('tags'):
+            ui.add_field(embed, f"{ui.icon('tag')} Tags",
+                         ui.chips(station.get('tags') or [], limit=4), inline=True)
+
+        guild = self.bot.get_guild(guild_id)
+        vc = guild.voice_client if guild else None
+        art_state = 'paused' if (vc and vc.is_paused()) else 'playing'
+        card = cards.card_file(
+            stream_name,
+            country=country,
+            tags=station.get('tags') or [],
+            volume_pct=volume_pct,
+            uptime=uptime,
+            state=art_state if not is_local else 'playing',
+            score=None if is_local else score,
+        )
+        if card is not None:
+            embed.set_image(url="attachment://now_playing.png")
+        return embed, card
+
     async def send_or_edit_now_playing_embed(self, guild_id: int, force_new: bool = False):
         """Creates/sends or edits the 'Now Playing' embed."""
         state = self.bot.guild_states.get(guild_id)
@@ -151,54 +212,18 @@ class Playback(commands.Cog):
         channel = guild.get_channel(channel_id)
         if not channel or not isinstance(channel, discord.TextChannel): logger.warning(f"[{guild_id}] Embed fail: Channel {channel_id} invalid."); return
 
-        embed = discord.Embed(title="▶️ Now Playing", color=discord.Color.green(), timestamp=datetime.datetime.now(datetime.timezone.utc))
+        embed, card = self._now_playing_artwork(guild_id, state)
         stream_name = state.get('stream_name', 'Unknown Stream')
-        requester_id = state.get('requester_id')
-        requester_mention = f"<@{requester_id}>" if requester_id else "Unknown" # Mention built from the ID, no REST call (I10)
-        metadata = state.get('current_metadata')
-
-        embed.add_field(name="Stream", value=f"`{stream_name}`", inline=False)
-
-        station = self.bot.station_manager.get_station(stream_name) or {}
-        meta_bits = []
-        if station.get('country'):
-            meta_bits.append(f"🌍 {station['country']}")
-        if station.get('tags'):
-            meta_bits.append("🏷️ " + ", ".join(list(station['tags'])[:4]))
-        if state.get('local_file'):
-            meta_bits.append("🔁 local file, looping")
-        if meta_bits:
-            embed.add_field(name="Station", value=" · ".join(meta_bits), inline=False)
-
-        if metadata: embed.add_field(name="Current Track", value=f"```{metadata}```", inline=False)
-        embed.add_field(name="Requested By", value=requester_mention, inline=False)
-
-        uptime = "just started"
-        since = state.get('playing_since')
-        if since:
-            total = max(0, int(time.time() - since))
-            mins, secs = divmod(total, 60)
-            hrs, mins = divmod(mins, 60)
-            uptime = f"{hrs}h {mins}m" if hrs else f"{mins}m {secs}s"
-        volume_pct = int(round(float(state.get('volume', DEFAULT_VOLUME)) * 100))
-        vote_text = ""
-        if not state.get('local_file'):
-            v = station_votes.score(stream_name)
-            if v:
-                vote_text = f" · 👍 {v:+d}"
-        embed.add_field(name="Position",
-                        value=f"🔵 **LIVE** · ⏱️ {uptime} · 🔊 {volume_pct}%{vote_text}",
-                        inline=False)
-        try: embed.set_footer(text=f"{self.bot.user.name} Radio", icon_url=self.bot.user.display_avatar.url)
-        except Exception: logger.debug("Embed footer icon failed, using text-only footer."); embed.set_footer(text=f"{self.bot.user.name} Radio")
-
         message_id = state.get('now_playing_message_id')
         message = None
 
         if not force_new and message_id:
             try:
                 message = await channel.fetch_message(message_id)
-                await message.edit(embed=embed)
+                # Attach the rendered card when the message does not carry one yet
+                # (first render after an upgrade); otherwise the existing image stays.
+                missing = discord.utils.MISSING
+                await message.edit(embed=embed, attachments=[card] if card else missing)
                 logger.debug(f"[{guild_id}] Edited embed {message_id}.")
                 await self._refresh_panel(guild_id)
                 return # Edit successful
@@ -209,7 +234,7 @@ class Playback(commands.Cog):
         if not message_id or force_new:
             await self.cleanup_now_playing_message(guild_id) # Clean old one first
             try:
-                new_message = await channel.send(embed=embed)
+                new_message = await channel.send(embed=embed, file=card) if card else await channel.send(embed=embed)
                 state['now_playing_message_id'] = new_message.id
                 logger.info(f"[{guild_id}] Sent new embed {new_message.id}")
                 try: await new_message.add_reaction(config.STOP_REACTION)

@@ -12,6 +12,7 @@ from typing import Optional, List
 
 import config
 from core.bot import RadioBot
+from core import ui
 
 logger = logging.getLogger('discord_bot.cogs.reminders')
 
@@ -64,7 +65,15 @@ class Reminders(commands.Cog):
                         channel = self.bot.get_channel(reminder['channel_id']) or await self.bot.fetch_channel(reminder['channel_id'])
                         user = self.bot.get_user(reminder['user_id']) or await self.bot.fetch_user(reminder['user_id'])
                         
-                        embed = discord.Embed(title="⏰ Reminder!", description=reminder['reminder_content'], color=discord.Color.gold(), timestamp=datetime.datetime.fromisoformat(reminder['created_at']))
+                        try:
+                            reminder_dt = datetime.datetime.fromisoformat(reminder['created_at'])
+                        except (TypeError, ValueError):
+                            reminder_dt = datetime.datetime.now(datetime.timezone.utc)
+                        embed = ui.base_embed(
+                            title=f"{ui.icon('alarm')} Reminder",
+                            description=f"## {ui.truncate(reminder['reminder_content'], 1800)}",
+                            colour_name='gold',
+                            footer=f"set {ui.relative(reminder_dt.timestamp())}")
                         
                         next_due_at = None
                         if reminder['is_repeating'] and reminder['repeat_interval']:
@@ -75,11 +84,11 @@ class Reminders(commands.Cog):
                             while next_due_at < now_utc:
                                 next_due_at += datetime.timedelta(seconds=reminder['repeat_interval'])
 
-                            # --- FIX: Add "Next Reminder" info to the embed ---
-                            embed.add_field(name="Next Reminder", value=f"<t:{int(next_due_at.timestamp())}:R>", inline=False)
-                            embed.set_footer(text=f"This reminder repeats every {reminder['repeat_interval'] // 60} minutes.")
+                            ui.add_field(embed, f"{ui.icon('repeat')} Repeats",
+                                         f"every {ui.duration(reminder['repeat_interval'])}", inline=True)
+                            ui.add_field(embed, f"{ui.icon('clock')} Next", f"<t:{int(next_due_at.timestamp())}:R>", inline=True)
                         else:
-                            embed.set_footer(text="This was a one-time reminder.")
+                            ui.add_field(embed, f"{ui.icon('check')} One-time", "this reminder is now done", inline=True)
 
                         await channel.send(content=user.mention, embed=embed)
                         logger.info(f"Sent reminder {reminder['id']} to user {user.id} in channel {channel.id}.")
@@ -164,14 +173,18 @@ class Reminders(commands.Cog):
             await self.create_reminder(interaction.user.id, interaction.channel.id, interaction.guild.id if interaction.guild else None, message, due_at_utc, tz_str, repeat_interval_sec)
 
             # --- FIX: New, more informative confirmation embed ---
-            embed = discord.Embed(title="✅ Reminder Set!", color=discord.Color.green())
-            embed.add_field(name="Message", value=f"```{message}```", inline=False)
-            embed.add_field(name="Time", value=f"<t:{int(due_at_utc.timestamp())}:F> (<t:{int(due_at_utc.timestamp())}:R>)", inline=False)
+            embed = ui.base_embed(
+                title=f"{ui.icon('check')} Reminder set",
+                description=f"{ui.icon('letter')} {ui.truncate(message, 500)}",
+                colour_name='live',
+                footer="I'll ping you here when it's due")
+            ui.add_field(embed, f"{ui.icon('calendar')} When",
+                         f"<t:{int(due_at_utc.timestamp())}:F>\n<t:{int(due_at_utc.timestamp())}:R>", inline=False)
             
             if is_repeating:
-                embed.add_field(name="Repeats", value=f"Yes, every {repeat_interval_minutes} minutes.", inline=True)
+                ui.add_field(embed, f"{ui.icon('repeat')} Repeats", f"every {repeat_interval_minutes} min", inline=True)
             else:
-                embed.add_field(name="Repeats", value="No, this is a one-time reminder.", inline=True)
+                ui.add_field(embed, f"{ui.icon('check')} Repeats", "one-time only", inline=True)
             
             embed.set_footer(text=f"Timezone set to {tz_str}. Use /reminders list to see or delete your reminders.")
 
@@ -204,7 +217,8 @@ class Reminders(commands.Cog):
         reminders = await self.get_user_reminders(interaction.user.id)
         
         if not reminders: await interaction.followup.send("You have no upcoming reminders.", ephemeral=True); return
-        embed = discord.Embed(title="Your Upcoming Reminders", color=config.DEFAULT_EMBED_COLOR)
+        embed = ui.base_embed(title=f"{ui.icon('alarm')} Your Reminders", colour_name='warning',
+                              footer="Delete one with /reminders delete <id>")
         description = ""
         for rem in reminders:
             due_ts = int(datetime.datetime.fromisoformat(rem['due_at']).timestamp())

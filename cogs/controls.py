@@ -11,6 +11,7 @@ from discord.ext import commands
 
 import config
 from core.bot import RadioBot
+from core import ui
 
 logger = logging.getLogger('discord_bot.cogs.controls')
 
@@ -74,7 +75,10 @@ class Controls(commands.Cog):
 
         if level is None:
             current = int(round(float(state.get('volume', 1.0)) * 100))
-            await ctx.send(f"🔊 Volume is **{current}%**.")
+            embed = ui.notice("Volume", f"{ui.bar(current, 16)} `{current}%`\n"
+                                        f"Set it with `/volume 1-{MAX_VOLUME}`, or use the buttons on `/setup`.",
+                              kind='brand')
+            await ctx.send(embed=embed)
             return
 
         level = max(0, min(MAX_VOLUME, int(level)))
@@ -90,9 +94,12 @@ class Controls(commands.Cog):
                 logger.warning(f"[{ctx.guild.id}] Could not apply volume: {e}")
 
         if applied:
-            await ctx.send(f"🔊 Volume set to **{level}%**.")
+            embed = ui.notice("Volume set", f"{ui.bar(level, 16)} `{level}%`\nApplied live.", kind='live')
         else:
-            await ctx.send(f"🔊 Volume saved as **{level}%** — it applies from the next track.")
+            embed = ui.notice("Volume saved", f"{ui.bar(level, 16)} `{level}%`\n"
+                                              f"{ui.icon('info')} Applies from the next track.",
+                              kind='info')
+        await ctx.send(embed=embed)
 
         panel = self.bot.get_cog('Panel')  # keep the shared /setup panel truthful
         if panel is not None:
@@ -112,7 +119,9 @@ class Controls(commands.Cog):
             return
         vc.pause()
         logger.info(f"[{ctx.guild.id}] Paused by {ctx.author}.")
-        await ctx.send("⏸️ Paused.")
+        name = (self.bot.guild_states.get(ctx.guild.id) or {}).get('stream_name', 'the stream')
+        await ctx.send(embed=ui.notice("Paused", f"{ui.icon('pause')} **{ui.truncate(name, 80)}** held mid-stream.\n"
+                                                  f"`/resume` picks it back up.", kind='paused'))
 
     @commands.hybrid_command(name="resume", description="Resumes a paused stream.")
     async def resume(self, ctx: commands.Context):
@@ -125,7 +134,9 @@ class Controls(commands.Cog):
             return
         vc.resume()
         logger.info(f"[{ctx.guild.id}] Resumed by {ctx.author}.")
-        await ctx.send("▶️ Resumed.")
+        name = (self.bot.guild_states.get(ctx.guild.id) or {}).get('stream_name', 'the stream')
+        await ctx.send(embed=ui.notice("Resumed", f"{ui.icon('play')} **{ui.truncate(name, 80)}** is live again.",
+                                       kind='live'))
 
     @commands.hybrid_command(name="sleep", description="Stops playback after a delay, e.g. /sleep 30m.")
     @discord.app_commands.describe(duration="How long to keep playing: 30m, 1h30m, 90s. Use 'off' to cancel.")
@@ -140,7 +151,9 @@ class Controls(commands.Cog):
 
         if duration.strip().lower() in ("off", "cancel", "stop", "none"):
             cancelled = self._cancel_sleep(guild_id)
-            await ctx.send("🌙 Sleep timer cancelled." if cancelled else "No sleep timer was running.")
+            await ctx.send(embed=ui.notice("Sleep timer cancelled" if cancelled else "No sleep timer",
+                                           "Playback will keep going." if cancelled else "Nothing was scheduled.",
+                                           kind='info'))
             return
 
         seconds = parse_duration(duration)
@@ -153,7 +166,12 @@ class Controls(commands.Cog):
         state['sleep_until'] = ends_at
         state['sleep_task'] = asyncio.create_task(self._sleep_then_stop(guild_id, seconds, ends_at))
         logger.info(f"[{guild_id}] Sleep timer set for {seconds}s.")
-        await ctx.send(f"🌙 Playback will stop in **{format_duration(seconds)}**.")
+        import time as _time
+        embed = ui.notice("Sleep timer set",
+                          f"{ui.icon('moon')} Playback stops in **{format_duration(seconds)}**\n"
+                          f"{ui.icon('clock')} {ui.relative(_time.time() + seconds)} · cancel with `/sleep off`",
+                          kind='info')
+        await ctx.send(embed=embed)
 
     def _cancel_sleep(self, guild_id: int) -> bool:
         state = self.bot.guild_states.get(guild_id)

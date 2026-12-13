@@ -23,6 +23,7 @@ from discord.ext import commands
 
 import config
 from core.bot import RadioBot
+from core import ui
 from cogs.controls import MAX_VOLUME  # 200 — one source of truth for the cap
 
 logger = logging.getLogger('discord_bot.cogs.panel')
@@ -88,11 +89,20 @@ def build_panel_embed(bot_name: str, state: Optional[Dict], *,
         colour = discord.Color.dark_grey()
 
     embed = discord.Embed(title="🎛️ Station Control", colour=colour,
-                          description=status)
+                          description=f"{status}\n{ui.bar(volume_pct, 18)} `{volume_pct}%`")
     embed.add_field(name="Volume", value=f"🔊 **{volume_pct}%**", inline=True)
     channel_name = state.get('voice_channel_name')
     embed.add_field(name="Voice", value=f"🔈 {channel_name}" if channel_name else "—",
                     inline=True)
+    if playing or paused:
+        embed.add_field(name="Uptime", value=f"⏱️ {ui.uptime_since(state.get('playing_since'))}",
+                        inline=True)
+    country = (state.get('country') or '').strip()
+    if country:
+        embed.add_field(name="Region", value=ui.country_badge(country), inline=True)
+    tags = ui.chips(state.get('tags') or [], limit=3)
+    if tags:
+        embed.add_field(name="Tags", value=tags, inline=True)
     embed.set_footer(text=f"Anyone can use these buttons · {bot_name}")
     return embed
 
@@ -233,6 +243,11 @@ class Panel(commands.Cog):
         paused = bool(connected and vc.is_paused())
         if connected and vc.channel is not None:
             state = {**state, 'voice_channel_name': vc.channel.name}
+        try:
+            station = self.bot.station_manager.get_station(state.get('stream_name')) or {}
+            state = {**state, 'country': station.get('country'), 'tags': station.get('tags')}
+        except Exception:
+            pass
         return {
             'state': state,
             'embed': build_panel_embed(

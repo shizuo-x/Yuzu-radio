@@ -34,8 +34,9 @@ pre-revamp parachute, not the previous revamp commit.
 
 ## Live state (verified 2026-12-13)
 
-- Prod: `rock@192.168.1.3`, `/home/rock/Yuzu-radio`, `revamp-prod @ 25e0315`, container healthy
-  (image `b6440b8b1edd` built from `25e0315`; 15 cogs, 26 commands). UI revamp is live.
+- Prod: `rock@192.168.1.3`, `/home/rock/Yuzu-radio`, `revamp-prod @ 8895809`, container healthy
+  (15 cogs, 26 commands; UI revamp live; restarts=0). `8895809` fixed `/list` play-by-name
+  crashing on every station.
 - 15 cogs, 26 slash commands
 - Stations: 651 from PocketBase, curated to best-20 per country
 - Health cache: 651 known / 612 alive / 39 dead (dead ones are skipped and never used as failover)
@@ -70,6 +71,10 @@ pre-revamp parachute, not the previous revamp commit.
   calls `bot.add_view(cog.view)` and every button carries a stable `CUSTOM_IDS` value. Never rename
   a custom_id or move the view registration; both silently kill panels already posted in Discord.
 - Server branches: `revamp-prod` = deploy target (checked out), `main` = rollback parachute.
+- **`get_by_id()` returns `None` on a miss — never unpack it directly.** Use
+  `Playback._resolve_station_input()` (id hit → fuzzy fallback) or check `if not hit:`.
+  `8895809` fixed the one unguarded unpack; it had silently broken `/list`, `/favs` and
+  AI play-by-name for every station since the Dec 13 autocomplete change.
 
 ## Visual language (branch `feature/ui-revamp`)
 
@@ -97,6 +102,9 @@ pre-revamp parachute, not the previous revamp commit.
 
 ## Open items
 
+- `/setup` panel has **never been posted** in Discord (`data/panels.json` absent in the
+  container). Someone with Manage Server must run `/setup` once in the channel.
+
 - PocketBase `stations` currently allows **unauthenticated create + update** (delete is
   superuser-only). Should be closed to superuser-only; until then anyone can add rows.
 - `yuzubot.lol` is parked at the registrar (Spaceship NS) — the site is not public.
@@ -111,11 +119,11 @@ python tests/test_stations.py         # 30
 python tests/test_playback_state.py   # 16
 python tests/test_ai_tool_loop.py     # 26
 python tests/test_station_browser.py  # 29
-python tests/test_player_extras.py    # 59
+python tests/test_player_extras.py    # 66
 python tests/test_youtube.py          # 37
 python tests/test_ytcache.py          # 28
 python tests/test_panel.py            # 40
 python tests/test_ui.py               # 85 (design system + card renderer)
 ```
 
-350 total. Any failure blocks a deploy (the script gates on it).
+357 total. Any failure blocks a deploy (the script gates on it).

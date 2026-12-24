@@ -300,6 +300,20 @@ class Playback(commands.Cog):
         logger.info(f"[{guild_id}] Stream probe unhealthy: HTTP {status}, type='{content_type}', no bytes received.")
         return "That station looks offline right now (no audio received), try another."
 
+    def _resolve_station_input(self, key: str):
+        """Resolves user input to (name, station_data), or (None, None).
+
+        Order: exact station_id (autocomplete, /list, /favs all send ids), then the
+        name/number/URL fuzzy match. `get_by_id()` returns None on a miss — unpacking
+        it directly raised TypeError inside _play_command_logic, which the /list
+        handler reported as "Something went wrong while trying to play that station"
+        for every station picked from the browser.
+        """
+        hit = self.bot.station_manager.get_by_id(key)
+        if hit:
+            return hit
+        return self.bot.station_manager.fuzzy_find_station(key)
+
     def _log_voice_diagnostics(self, guild_id: int, voice_client):
         """One-line transport snapshot.
 
@@ -869,10 +883,7 @@ class Playback(commands.Cog):
         stream_name = stream_lookup_key # Display name defaults to input
 
         # --- MODIFY DICTIONARY LOOKUP ---
-        # Autocomplete sends station_id; fall back to name/index fuzzy matching.
-        matched_name, station_data = self.bot.station_manager.get_by_id(stream_lookup_key)
-        if not station_data:
-            matched_name, station_data = self.bot.station_manager.fuzzy_find_station(stream_lookup_key)
+        matched_name, station_data = self._resolve_station_input(stream_lookup_key)
 
         if station_data:
             stream_url = station_data.get("url")

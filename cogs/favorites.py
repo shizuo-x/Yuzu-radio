@@ -90,9 +90,9 @@ class Favorites(commands.Cog):
         """Returns (canonical_name, station_data) for user input, or (None, None)."""
         if not query:
             return None, None
-        name, data = self.bot.station_manager.get_by_id(query)
-        if data:
-            return name, data
+        hit = self.bot.station_manager.get_by_id(query)
+        if hit:
+            return hit
         return self.bot.station_manager.fuzzy_find_station(query)
 
     def _current_station(self, guild_id):

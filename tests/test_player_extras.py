@@ -202,6 +202,42 @@ ok(hasattr(Playback, 'play_autocomplete'), '/play declares an autocomplete callb
 ok(hasattr(U.StationBrowserView, 'search_button'), '/list has a search button')
 ok(hasattr(U, 'StationSearchModal'), '/list search modal exists')
 
+# ---------------------------------------------------------------- station input resolution
+# Regression: /list passes a display NAME to _play_command_logic; get_by_id() returns
+# None for it, and unpacking that None raised TypeError -> "Something went wrong while
+# trying to play that station" for every station in the browser.
+class _FakeSM:
+    def __init__(self, id_hit):
+        self._id_hit = id_hit
+
+    def get_by_id(self, key):
+        return self._id_hit if key == 'rec123' else None
+
+    def fuzzy_find_station(self, key):
+        if key and key.casefold() == 'dzrh':
+            return ('DZRH', {'name': 'DZRH', 'url': 'http://x', 'station_id': 'rec123'})
+        return (None, None)
+
+
+_pb2 = object.__new__(Playback)
+_pb2.bot = SimpleNamespace(station_manager=_FakeSM(('DZRH', {'name': 'DZRH', 'station_id': 'rec123'})))
+ok(_pb2._resolve_station_input('rec123')[0] == 'DZRH', 'station_id resolves by id')
+ok(_pb2._resolve_station_input('dzrh')[0] == 'DZRH', 'a display name falls through to fuzzy')
+ok(_pb2._resolve_station_input('no-such-station') == (None, None),
+   'an unknown input returns (None, None) instead of raising')
+
+_pb2.bot = SimpleNamespace(station_manager=_FakeSM(None))
+ok(_pb2._resolve_station_input('dzrh')[0] == 'DZRH',
+   'get_by_id returning None does NOT crash the name path (the /list bug)')
+ok(_pb2._resolve_station_input('rec123') == (None, None),
+   'an id miss with no fuzzy match degrades cleanly')
+
+_fav = object.__new__(Favorites)
+_fav.bot = SimpleNamespace(station_manager=_FakeSM(None))
+ok(_fav._resolve('dzrh')[0] == 'DZRH', 'favourites resolver survives a non-id query')
+_fav.bot = SimpleNamespace(station_manager=_FakeSM(('DZRH', {'name': 'DZRH', 'station_id': 'rec123'})))
+ok(_fav._resolve('rec123')[0] == 'DZRH', 'favourites resolver uses an id hit')
+
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 if FAIL:
     print("FAILED:", FAIL)
